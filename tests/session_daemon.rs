@@ -355,12 +355,16 @@ fn cli_replaces_a_stale_compatible_ramo_daemon_with_the_same_binary() {
 }
 
 #[test]
-fn cli_does_not_replace_a_foreign_service_on_the_configured_port() {
+fn session_commands_fail_without_replacing_a_foreign_service() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let foreign = std::thread::spawn(move || {
         let (capabilities, _) = listener.accept().unwrap();
-        serve_json(capabilities, 404, serde_json::json!({"error":"not ramo"}));
+        serve_json(
+            capabilities,
+            401,
+            serde_json::json!({"error":"authentication-required"}),
+        );
         let _ = listener.accept();
     });
     let output = Command::new(assert_cmd::cargo::cargo_bin!("ramo"))
@@ -429,4 +433,101 @@ fn registry_generations_pending_ids_ambiguity_and_stale_pruning_are_bounded() {
     assert!(registry.complete_request(&id, generation, "request-1"));
     std::thread::sleep(Duration::from_millis(2));
     assert_eq!(registry.prune_stale(Duration::ZERO), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_opens_with_a_warning_when_a_foreign_service_holds_the_session_port() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let foreign = std::thread::spawn(move || {
+        let (capabilities, _) = listener.accept().unwrap();
+        serve_json(
+            capabilities,
+            401,
+            serde_json::json!({"error":"authentication-required"}),
+        );
+        let _ = listener.accept();
+    });
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join(".git")).unwrap();
+    let patch = temp.path().join("review.patch");
+    std::fs::write(&patch, PATCH).unwrap();
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut review = CommandBuilder::new(assert_cmd::cargo::cargo_bin!("ramo"));
+    review.cwd(temp.path());
+    review.args(["patch", patch.to_str().unwrap()]);
+    review.env("RAMO_SESSION_HOST", "127.0.0.1");
+    review.env("RAMO_SESSION_PORT", port.to_string());
+    review.env("RAMO_DISABLE_UPDATE_NOTICE", "1");
+    let mut child = pair.slave.spawn_command(review).unwrap();
+    drop(pair.slave);
+    let mut writer = pair.master.take_writer().unwrap();
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let screen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = screen.clone();
+    let drain = std::thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        while let Ok(count) = reader.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&buffer[..count]);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !screen
+        .lock()
+        .unwrap()
+        .windows(b"\x1b[?1049h".len())
+        .any(|bytes| bytes == b"\x1b[?1049h")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "review never rendered: {}",
+            String::from_utf8_lossy(&screen.lock().unwrap())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    foreign.join().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    writer.write_all(b"qq").unwrap();
+    writer.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!("review did not quit");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(writer);
+    drop(pair.master);
+    let _ = drain.join();
+    let output = String::from_utf8_lossy(&screen.lock().unwrap()).into_owned();
+    assert!(status.success(), "{output}");
+    assert_eq!(
+        output.matches("ramo: live session disabled:").count(),
+        1,
+        "{output}"
+    );
+    assert!(output.contains("src/lib.rs"), "{output}");
+    assert!(
+        output.contains("ramo: live session disabled:")
+            && output.contains("authentication-required")
+            && output.contains("RAMO_SESSION_PORT"),
+        "{output}"
+    );
 }

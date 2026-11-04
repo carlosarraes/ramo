@@ -331,7 +331,15 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     if let Some(remote_update) = remote_update {
         app.attach_remote_update(remote_update);
     }
-    let session_client = crate::session::ensure_session_daemon()?;
+    let session_client = match crate::session::ensure_session_daemon() {
+        Ok(client) => Some(client),
+        Err(error) => {
+            eprintln!(
+                "ramo: live session disabled: {error} (set RAMO_SESSION_PORT to use another port)"
+            );
+            None
+        }
+    };
     let (width, height) = crossterm::terminal::size().unwrap_or((100, 24));
     app.review_controller
         .attach_github_threads(imported_threads, crate::review::Viewport { width, height });
@@ -342,16 +350,18 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     );
     let registration =
         crate::session::build_registration(&session_descriptor, app.review_controller.files());
-    match crate::session::SessionRegistrationClient::start(
-        session_client.address(),
-        registration,
-        initial_snapshot.clone(),
-        crate::session::current_session_path(),
-    ) {
-        Ok(client) => {
-            app.attach_session_registration(client, session_descriptor, initial_snapshot.state)
+    if let Some(session_client) = session_client {
+        match crate::session::SessionRegistrationClient::start(
+            session_client.address(),
+            registration,
+            initial_snapshot.clone(),
+            crate::session::current_session_path(),
+        ) {
+            Ok(client) => {
+                app.attach_session_registration(client, session_descriptor, initial_snapshot.state)
+            }
+            Err(error) => eprintln!("ramo: live session registration disabled: {error}"),
         }
-        Err(error) => eprintln!("ramo: live session registration disabled: {error}"),
     }
     let mut terminal = TerminalSession::enter()?;
     #[cfg(debug_assertions)]

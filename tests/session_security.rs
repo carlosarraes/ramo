@@ -44,6 +44,20 @@ fn environment_resolution_prefers_ramo_names_and_validates_ports() {
 }
 
 #[test]
+fn default_port_does_not_collide_with_hunks_session_broker() {
+    let defaults = resolve_session_address(&HashMap::new()).unwrap();
+    assert_eq!(defaults.socket_addr(), "127.0.0.1:47658".parse().unwrap());
+    let hunk_only = HashMap::from([
+        ("HUNK_MCP_HOST".to_owned(), "127.0.0.2".to_owned()),
+        ("HUNK_MCP_PORT".to_owned(), "47657".to_owned()),
+    ]);
+    assert_eq!(
+        resolve_session_address(&hunk_only).unwrap().socket_addr(),
+        "127.0.0.1:47658".parse().unwrap()
+    );
+}
+
+#[test]
 fn host_and_origin_policy_blocks_dns_rebinding_and_cross_origin_browsers() {
     assert!(validate_request_authority("127.0.0.1:47657", None, 47657).is_ok());
     assert!(

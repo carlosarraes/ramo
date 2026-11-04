@@ -329,7 +329,7 @@ ramo session comment clear SESSION_ID --file src/lib.rs --yes
 
 `comment list --type` accepts `live`, `agent`, `ai`, `user`, or `all`. `comment apply SESSION_ID --stdin` accepts a JSON array (or `{ "comments": [...] }`) of at most 100 comments; `--focus` reveals and selects the first. Clearing requires `--yes`, removes only live comments by default, and touches human notes only with `--include-user` or `--all`.
 
-The broker binds only to loopback and validates HTTP `Host`/`Origin` authority. Configure it with `RAMO_SESSION_HOST` and `RAMO_SESSION_PORT` (default `127.0.0.1:47657`); `HUNK_MCP_HOST` and `HUNK_MCP_PORT` remain compatibility aliases. Non-loopback hosts are rejected. HTTP bodies are limited to 256 KiB, internal frames to 1 MiB, text fields to 64 KiB, and ordinary/reload operations to 5/30-second waits.
+The broker binds only to loopback and validates HTTP `Host`/`Origin` authority. Configure it with `RAMO_SESSION_HOST` and `RAMO_SESSION_PORT` (default `127.0.0.1:47658`). If the port is busy or held by another service, the review still opens and prints `ramo: live session disabled: …`; only `ramo session` commands need the broker. Non-loopback hosts are rejected. HTTP bodies are limited to 256 KiB, internal frames to 1 MiB, text fields to 64 KiB, and ordinary/reload operations to 5/30-second waits.
 
 Reload filesystem reads are confined to the initial session’s canonical repository root, including symlink resolution. `--source`, direct files, patch files, and `--agent-context` paths outside that root are rejected; `--agent-context -` is not accepted for session reload. Sessions initially opened from stdin or from files outside a repository cannot be remotely reloaded. No session input is evaluated as shell text.
 

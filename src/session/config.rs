@@ -3,7 +3,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 pub const DEFAULT_SESSION_HOST: &str = "127.0.0.1";
-pub const DEFAULT_SESSION_PORT: u16 = 47_657;
+pub const DEFAULT_SESSION_PORT: u16 = 47_658;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionConfigError(String);
@@ -65,9 +65,8 @@ impl SessionAddress {
 pub fn resolve_session_address(
     env: &HashMap<String, String>,
 ) -> Result<SessionAddress, SessionConfigError> {
-    let host =
-        first_nonempty(env, "RAMO_SESSION_HOST", "HUNK_MCP_HOST").unwrap_or(DEFAULT_SESSION_HOST);
-    let port = match first_nonempty(env, "RAMO_SESSION_PORT", "HUNK_MCP_PORT") {
+    let host = nonempty(env, "RAMO_SESSION_HOST").unwrap_or(DEFAULT_SESSION_HOST);
+    let port = match nonempty(env, "RAMO_SESSION_PORT") {
         Some(value) => value.parse::<u16>().map_err(|_| {
             SessionConfigError(format!(
                 "invalid ramo session port {value:?}; expected an integer from 1 to 65535"
@@ -103,16 +102,10 @@ pub fn validate_request_authority(
     Ok(())
 }
 
-fn first_nonempty<'a>(
-    env: &'a HashMap<String, String>,
-    preferred: &str,
-    compatible: &str,
-) -> Option<&'a str> {
-    [preferred, compatible]
-        .into_iter()
-        .filter_map(|key| env.get(key))
+fn nonempty<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    env.get(key)
         .map(|value| value.trim())
-        .find(|value| !value.is_empty())
+        .filter(|value| !value.is_empty())
 }
 
 fn validate_authority(authority: &str, expected_port: u16) -> Result<(), SessionConfigError> {
