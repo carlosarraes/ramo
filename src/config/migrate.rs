@@ -33,10 +33,7 @@ const MOVES: &[(&str, &str, &str)] = &[
     ("ask_model", "ask", "model"),
     ("ask_thinking", "ask", "effort"),
     ("ask_timeout_secs", "ask", "timeout_secs"),
-    ("ai_summaries", "map", "enabled"),
     ("start_on_map", "map", "start_on"),
-    ("review_map_server", "map", "server"),
-    ("review_map_token_file", "map", "token_file"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

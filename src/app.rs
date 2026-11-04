@@ -27,10 +27,7 @@ use crate::review::{
     AskStart, ContextSourceLoader, NativeContextSourceLoader, ReviewAction, ReviewController,
     ReviewEffect, ReviewHit, ReviewOptions, ReviewPoint, SelectionPoint, SourceFailure, Viewport,
 };
-use crate::review_map::{
-    ReviewMapAction, ReviewMapClient, ReviewMapController, ReviewMapEffect,
-    ReviewMapResolveRequest, ReviewMapRuntime, ReviewMapUpdate,
-};
+use crate::review_map::{ReviewMapAction, ReviewMapController, ReviewMapEffect};
 use crate::session::{
     SessionDescriptor, SessionRegistrationClient, SessionSnapshotState, build_registration,
     build_snapshot, session_timestamp,
@@ -312,8 +309,6 @@ pub struct App {
     review_heading: ReviewHeading,
     screen: AppScreen,
     review_map: Option<ReviewMapController>,
-    review_map_runtime: Option<ReviewMapRuntime>,
-    review_map_restart: Option<(ReviewMapClient, ReviewMapResolveRequest)>,
     ask_settings: AskSettings,
     ask_runtime: AskRuntime,
     ask_jobs: HashMap<AskId, String>,
@@ -577,8 +572,6 @@ impl App {
             review_heading: ReviewHeading::Local("Working tree".into()),
             screen: AppScreen::Review,
             review_map: None,
-            review_map_runtime: None,
-            review_map_restart: None,
             ask_settings: AskSettings::from_config(config, pager_mode),
             ask_runtime: AskRuntime::new(),
             ask_jobs: HashMap::new(),
@@ -601,40 +594,14 @@ impl App {
         }
     }
 
-    pub fn attach_review_map(
-        &mut self,
-        map: ramo_core::review_map::ReviewMap,
-        runtime: Option<ReviewMapRuntime>,
-        start_on_map: bool,
-    ) {
+    pub fn attach_review_map(&mut self, map: ramo_core::review_map::ReviewMap, start_on_map: bool) {
         self.review_map = Some(ReviewMapController::new(map));
-        self.review_map_runtime = runtime;
         if start_on_map && !self.pager_mode {
             self.screen = AppScreen::ReviewMap;
             self.input_mode = InputMode::ReviewMap;
         }
     }
 
-    pub fn configure_review_map_retry(
-        &mut self,
-        client: ReviewMapClient,
-        request: ReviewMapResolveRequest,
-    ) {
-        self.review_map_restart = Some((client, request));
-    }
-
-    pub fn set_review_map_failure(
-        &mut self,
-        code: ramo_core::review_map::ReviewMapFailureCode,
-        message: impl Into<String>,
-    ) {
-        if let Some(controller) = self.review_map.as_mut() {
-            controller.set_failure(code, message);
-        }
-    }
-
-    /// Renders one frame into an in-memory backend and returns its text. Used by tests that
-    /// assert on what a screen actually shows rather than on state alone.
     pub fn render_to_string(&mut self, width: u16, height: u16) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
@@ -878,7 +845,6 @@ impl App {
                 self.publish_session_snapshot(viewport);
                 needs_redraw |= self.apply_session_requests(viewport, watch.as_deref_mut());
                 needs_redraw |= self.poll_startup_notices(Instant::now());
-                needs_redraw |= self.poll_review_map();
                 needs_redraw |= self.poll_ask(viewport);
                 needs_redraw |= self.poll_chat();
                 if event::poll(Duration::from_millis(50))? {
@@ -1034,42 +1000,6 @@ impl App {
                 changed
             }
         }
-    }
-
-    fn poll_review_map(&mut self) -> bool {
-        let mut changed = false;
-        for _ in 0..8 {
-            let update = self
-                .review_map_runtime
-                .as_ref()
-                .and_then(ReviewMapRuntime::try_recv);
-            let Some(update) = update else {
-                break;
-            };
-            let Some(controller) = self.review_map.as_mut() else {
-                continue;
-            };
-            match update {
-                ReviewMapUpdate::Analyzing => {
-                    controller.set_status(ramo_core::review_map::ReviewMapStatus::Analyzing);
-                }
-                ReviewMapUpdate::Enriched(map) => {
-                    if controller.replace_map(*map).is_err() {
-                        controller.set_failure(
-                            ramo_core::review_map::ReviewMapFailureCode::ResultStale,
-                            "The pull request changed while it was being analyzed",
-                        );
-                    }
-                }
-                ReviewMapUpdate::Failed(failure)
-                | ReviewMapUpdate::Unavailable(failure)
-                | ReviewMapUpdate::Stale(failure) => {
-                    controller.set_failure(failure.code, failure.message);
-                }
-            }
-            changed = true;
-        }
-        changed
     }
 
     fn apply_watch_update(&mut self, update: WatchUpdate, viewport: Viewport) -> bool {
@@ -1619,20 +1549,12 @@ impl App {
                 }
             }
             AppAction::ReviewMap(action) => {
-                let dismissing = action == ReviewMapAction::DismissFailure;
-                let had_failure = self
-                    .review_map
-                    .as_ref()
-                    .is_some_and(|controller| controller.snapshot().failure.is_some());
                 let effect = self
                     .review_map
                     .as_mut()
                     .map(|controller| controller.apply(action))
                     .unwrap_or(ReviewMapEffect::None);
                 self.apply_review_map_effect(effect, viewport);
-                if dismissing && !had_failure {
-                    self.show_review_screen();
-                }
             }
             AppAction::ToggleReviewMap => self.toggle_review_map(viewport),
             AppAction::TogglePrDescription => self.toggle_pr_description(viewport),
@@ -1835,16 +1757,6 @@ impl App {
                     self.show_review_screen();
                 } else {
                     self.toast = Some("The selected map file is not in this diff snapshot".into());
-                }
-            }
-            ReviewMapEffect::Retry => {
-                if let Some((client, request)) = self.review_map_restart.clone() {
-                    self.review_map_runtime = Some(ReviewMapRuntime::start(client, request));
-                    if let Some(controller) = self.review_map.as_mut() {
-                        controller.set_status(ramo_core::review_map::ReviewMapStatus::Analyzing);
-                    }
-                } else {
-                    self.toast = Some("Local Review Map retry is not configured".into());
                 }
             }
             ReviewMapEffect::OpenHelp => self.input_mode = InputMode::Help,

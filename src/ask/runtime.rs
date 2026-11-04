@@ -106,7 +106,7 @@ impl AskRuntime {
 }
 
 impl Drop for AskRuntime {
-    /// Deliberately does not join, unlike `ReviewMapRuntime`. A worker is blocked inside
+    /// Does not join. A worker is blocked inside
     /// the command executor's deadline loop, which cannot be interrupted, so joining would
     /// stall quit for up to `ask_timeout_secs`. The cost is that quitting mid-question can
     /// leave up to `MAX_CONCURRENT_ASKS` short-lived `pi` children, each killed by that

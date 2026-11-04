@@ -363,10 +363,23 @@ fn pr_rejects_zero_and_non_numeric_identifiers() {
 }
 
 #[test]
-fn server_subcommand_preserves_arguments_for_the_companion() {
-    let invocation = parse_from(["ramo", "server", "setup", "--dry-run"], true).unwrap();
-    assert_eq!(
-        invocation.action,
-        Action::Server(vec!["setup".into(), "--dry-run".into()])
-    );
+fn server_subcommand_names_the_removal() {
+    for args in [
+        vec!["ramo", "server"],
+        vec!["ramo", "server", "status"],
+        vec!["ramo", "server", "--help"],
+        vec!["ramo", "server", "setup", "--dry-run"],
+    ] {
+        let error = parse_from(args, true).unwrap_err().to_string();
+        assert!(
+            error.contains("ramo-server was removed in 0.1.6"),
+            "{error}"
+        );
+    }
+    let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("ramo"))
+        .args(["server", "status"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ramo-server was removed in 0.1.6"));
 }

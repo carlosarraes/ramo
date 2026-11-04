@@ -474,50 +474,93 @@ fn an_invalid_review_message_names_the_key() {
 }
 
 #[test]
-fn review_map_configuration_is_local_optional_and_validated() {
-    let defaults = ConfigResolver::new(ConfigPaths::default())
-        .resolve(&patch_input(CommonOptions::default()))
-        .unwrap();
-    assert_eq!(defaults.review_map_server, "http://127.0.0.1:47831");
-    assert!(defaults.review_map_token_file.is_none());
-    assert!(
-        !defaults.ai_summaries,
-        "the map sends whole patches to a remote provider, so it opts in like Ask"
-    );
-
+fn removed_map_settings_warn_by_name_and_do_not_block_reviews() {
     let temp = tempfile::tempdir().unwrap();
-    let valid = temp.path().join("valid.toml");
-    let token = temp.path().join("client.json");
-    std::fs::write(
-        &valid,
-        format!(
-            "review_map_server = \"http://[::1]:47831\"\nreview_map_token_file = {:?}\nai_summaries = false\n",
-            token.display().to_string()
+    let config_dir = temp.path().join("config");
+    std::fs::create_dir_all(config_dir.join("ramo")).unwrap();
+    for (source, keys) in [
+        (
+            r#"review_map_server = "https://example.com"
+review_map_token_file = "relative.json"
+ai_summaries = true
+"#,
+            vec!["review_map_server", "review_map_token_file", "ai_summaries"],
         ),
-    )
-    .unwrap();
-    let resolved = ConfigResolver::new(ConfigPaths {
-        user: Some(valid),
-        repo: None,
-    })
-    .resolve(&patch_input(CommonOptions::default()))
-    .unwrap();
-    assert_eq!(resolved.review_map_token_file, Some(token));
-    assert!(!resolved.ai_summaries);
-
-    for source in [
-        "review_map_server = \"https://example.com\"\n",
-        "review_map_token_file = \"relative/client.json\"\n",
+        (
+            r#"[patch]
+review_map_server = false
+review_map_token_file = 123
+ai_summaries = "old"
+"#,
+            vec![
+                "patch.review_map_server",
+                "patch.review_map_token_file",
+                "patch.ai_summaries",
+            ],
+        ),
+        (
+            r#"[map]
+enabled = true
+server = "https://example.com"
+token_file = "relative.json"
+backend = "obsolete"
+provider = "old"
+model = "old"
+effort = "old"
+timeout_secs = 0
+start_on = false
+"#,
+            vec![
+                "map.enabled",
+                "map.server",
+                "map.token_file",
+                "map.backend",
+                "map.provider",
+                "map.model",
+                "map.effort",
+                "map.timeout_secs",
+            ],
+        ),
     ] {
-        let invalid = temp.path().join(format!("invalid-{}.toml", source.len()));
-        std::fs::write(&invalid, source).unwrap();
-        let error = ConfigResolver::new(ConfigPaths {
-            user: Some(invalid),
-            repo: None,
-        })
-        .resolve(&patch_input(CommonOptions::default()))
-        .unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("review_map") || message.contains("Review Map"));
+        for repo_config in [false, true] {
+            let user = config_dir.join("ramo/config.toml");
+            let repo = temp.path().join(".ramo/config.toml");
+            std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
+            for path in [&user, &repo] {
+                let _ = std::fs::remove_file(path);
+            }
+            let path = if repo_config { &repo } else { &user };
+            std::fs::write(path, source).unwrap();
+            let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("ramo"))
+                .current_dir(temp.path())
+                .arg("pager")
+                .stdin(std::process::Stdio::null())
+                .env("XDG_CONFIG_HOME", &config_dir)
+                .env("RAMO_DISABLE_UPDATE_NOTICE", "1")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            for key in &keys {
+                assert!(
+                    stderr.contains(&format!("{key} was removed in 0.1.6")),
+                    "{stderr}"
+                );
+            }
+            assert_eq!(
+                stderr.matches("was removed in 0.1.6").count(),
+                keys.len(),
+                "{stderr}"
+            );
+            let resolved = ConfigResolver::new(ConfigPaths {
+                user: Some(user),
+                repo: Some(repo),
+            })
+            .resolve(&patch_input(CommonOptions::default()))
+            .unwrap();
+            if source.contains("start_on = false") {
+                assert!(!resolved.start_on_map);
+            }
+        }
     }
 }

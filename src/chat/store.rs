@@ -1,10 +1,8 @@
 //! On-disk conversations, so closing a review does not end the thread.
 //!
-//! Modelled on the Review Map's server-side cache (`crates/ramo-server/src/cache.rs`): the same
-//! atomic write, the same "delete and treat as a miss on any doubt" discipline, and the same trick
-//! of hashing the format version into the filename so a bump is a clean miss rather than a parse
-//! error. It differs in budget — conversations are capped by count, not bytes, because a
-//! transcript is small and what matters is not accumulating one per pull request forever.
+//! Writes are atomic. Invalid entries are deleted and treated as cache misses. Hashing the
+//! format version into filenames makes a version bump a clean miss. The cache keeps at most
+//! 50 conversations, ordered by last use.
 
 use std::fs::OpenOptions;
 use std::io::Write;

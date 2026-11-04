@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::input::{CommonOptions, InputKind, ReviewInput};
 
-use super::model::{AgentSection, ConfigFile, ConfigLayer, ResolvedConfig, ThemeSetting};
+use super::model::{ConfigFile, ConfigLayer, ResolvedConfig, ThemeSetting};
 
 const PREFERENCE_KEYS: &[&str] = &[
     "mode",
@@ -24,9 +24,6 @@ const PREFERENCE_KEYS: &[&str] = &[
     "transparentBackground",
     "color_moved",
     "test_file_patterns",
-    "review_map_server",
-    "review_map_token_file",
-    "ai_summaries",
     "start_on_map",
     "tests_last",
     "ask_enabled",
@@ -71,20 +68,7 @@ const SETTING_SECTIONS: &[(&str, &[&str])] = &[
         "ask",
         &["enabled", "provider", "model", "effort", "timeout_secs"],
     ),
-    (
-        "map",
-        &[
-            "enabled",
-            "backend",
-            "provider",
-            "model",
-            "effort",
-            "timeout_secs",
-            "start_on",
-            "server",
-            "token_file",
-        ],
-    ),
+    ("map", &["start_on"]),
     (
         "chat",
         &[
@@ -273,13 +257,16 @@ fn read_config(path: Option<&Path>) -> Result<Option<ConfigFile>, ConfigError> {
         path: path.to_path_buf(),
         source,
     })?;
-    let value = toml::from_str::<toml::Value>(&source).map_err(|source| ConfigError::Parse {
-        path: path.to_path_buf(),
-        source: source.to_string(),
-    })?;
+    let mut value =
+        toml::from_str::<toml::Value>(&source).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source: source.to_string(),
+        })?;
+    let removed_keys = remove_server_settings(&mut value);
     validate_keys(path, &value)?;
-    let mut config =
-        toml::from_str::<ConfigFile>(&source).map_err(|source| ConfigError::Parse {
+    let mut config = value
+        .try_into::<ConfigFile>()
+        .map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: source.to_string(),
         })?;
@@ -312,10 +299,15 @@ fn read_config(path: Option<&Path>) -> Result<Option<ConfigFile>, ConfigError> {
     }
     config.uses_legacy_syntax = uses_legacy_syntax;
     validate_test_file_patterns(path, &config)?;
-    validate_review_map_config(path, &config)?;
     validate_ask_config(path, &config)?;
     validate_review_message(path, &config)?;
     validate_sections(path, &config)?;
+    for key in removed_keys {
+        eprintln!(
+            "ramo: config key {key} was removed in 0.1.6 with ramo-server; remove it from {}",
+            path.display()
+        );
+    }
     Ok(Some(config))
 }
 
@@ -409,14 +401,7 @@ fn validate_sections(path: &Path, config: &ConfigFile) -> Result<(), ConfigError
         source,
     };
     let agents = [("ask", &config.ask), ("chat", &config.chat.agent)];
-    let map_agent = AgentSection {
-        enabled: config.map.enabled,
-        provider: config.map.provider.clone(),
-        model: config.map.model.clone(),
-        effort: config.map.effort.clone(),
-        timeout_secs: config.map.timeout_secs,
-    };
-    for (section, agent) in agents.into_iter().chain([("map", &map_agent)]) {
+    for (section, agent) in agents {
         for (key, value) in [("provider", &agent.provider), ("model", &agent.model)] {
             let Some(value) = value else { continue };
             if value.trim().is_empty() {
@@ -446,22 +431,6 @@ fn validate_sections(path: &Path, config: &ConfigFile) -> Result<(), ConfigError
             )));
         }
     }
-    if let Some(backend) = &config.map.backend
-        && !["pi", "ollama"].contains(&backend.as_str())
-    {
-        return Err(invalid(format!(
-            "[map] backend must be pi or ollama: got {backend:?}"
-        )));
-    }
-    if let Some(endpoint) = &config.map.server {
-        crate::review_map::validate_loopback_endpoint(endpoint)
-            .map_err(|error| invalid(error.to_string()))?;
-    }
-    if let Some(token_file) = &config.map.token_file
-        && !token_file.is_absolute()
-    {
-        return Err(invalid("[map] token_file must be an absolute path".into()));
-    }
     if let Some(message) = &config.review.message {
         check_review_message(path, message)?;
     }
@@ -478,26 +447,44 @@ fn validate_sections(path: &Path, config: &ConfigFile) -> Result<(), ConfigError
     Ok(())
 }
 
-fn validate_review_map_config(path: &Path, config: &ConfigFile) -> Result<(), ConfigError> {
-    for layer in config.layers() {
-        if let Some(endpoint) = &layer.review_map_server {
-            crate::review_map::validate_loopback_endpoint(endpoint).map_err(|error| {
-                ConfigError::Parse {
-                    path: path.to_path_buf(),
-                    source: error.to_string(),
-                }
-            })?;
-        }
-        if let Some(token_file) = &layer.review_map_token_file
-            && !token_file.is_absolute()
-        {
-            return Err(ConfigError::Parse {
-                path: path.to_path_buf(),
-                source: "review_map_token_file must be an absolute path".into(),
-            });
+fn remove_server_settings(value: &mut toml::Value) -> Vec<String> {
+    const FLAT_KEYS: &[&str] = &["review_map_server", "review_map_token_file", "ai_summaries"];
+    const MAP_KEYS: &[&str] = &[
+        "enabled",
+        "backend",
+        "provider",
+        "model",
+        "effort",
+        "timeout_secs",
+        "server",
+        "token_file",
+    ];
+    let mut removed = Vec::new();
+    let Some(table) = value.as_table_mut() else {
+        return removed;
+    };
+    for key in FLAT_KEYS {
+        if table.remove(*key).is_some() {
+            removed.push((*key).to_owned());
         }
     }
-    Ok(())
+    for section in COMMAND_SECTIONS {
+        if let Some(layer) = table.get_mut(*section).and_then(toml::Value::as_table_mut) {
+            for key in FLAT_KEYS {
+                if layer.remove(*key).is_some() {
+                    removed.push(format!("{section}.{key}"));
+                }
+            }
+        }
+    }
+    if let Some(map) = table.get_mut("map").and_then(toml::Value::as_table_mut) {
+        for key in MAP_KEYS {
+            if map.remove(*key).is_some() {
+                removed.push(format!("map.{key}"));
+            }
+        }
+    }
+    removed
 }
 
 fn validate_test_file_patterns(path: &Path, config: &ConfigFile) -> Result<(), ConfigError> {

@@ -1,9 +1,3 @@
 /target
 /.worktrees/
 **/.ramo-benchmark/
-/android/local.properties
-/android/keystore.properties
-/android/.gradle/
-/android/**/build/
-/android/app/src/main/jniLibs/
-/android/app/src/main/kotlin/io/github/carlosarraes/ramo/uniffi/

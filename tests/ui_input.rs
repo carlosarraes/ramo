@@ -175,7 +175,7 @@ fn uppercase_m_toggles_map_without_stealing_lowercase_m() {
 }
 
 #[test]
-fn map_mode_owns_navigation_open_filter_and_retry() {
+fn map_mode_owns_navigation_open_filter_and_escape() {
     for (event, expected) in [
         (
             key(KeyCode::Char('j')),
@@ -198,10 +198,7 @@ fn map_mode_owns_navigation_open_filter_and_retry() {
             AppAction::ReviewMap(ReviewMapAction::OpenSelected),
         ),
         (key(KeyCode::Char('/')), AppAction::FocusReviewMapFilter),
-        (
-            key(KeyCode::Char('r')),
-            AppAction::ReviewMap(ReviewMapAction::Retry),
-        ),
+        (key(KeyCode::Esc), AppAction::Cancel),
         (key(KeyCode::Char('M')), AppAction::ToggleReviewMap),
     ] {
         assert_eq!(
@@ -579,7 +576,7 @@ fn map_and_review_screens_share_the_existing_review_controller() {
         &ClassifierConfig::default(),
     )
     .unwrap();
-    app.attach_review_map(exact, None, true);
+    app.attach_review_map(exact, true);
     let view = Viewport {
         width: 100,
         height: 20,
@@ -640,7 +637,7 @@ fn viewing_a_file_from_the_code_screen_syncs_the_review_map_check() {
         &ClassifierConfig::default(),
     )
     .unwrap();
-    app.attach_review_map(exact, None, false);
+    app.attach_review_map(exact, false);
     let view = Viewport {
         width: 100,
         height: 20,

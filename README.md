@@ -2,7 +2,7 @@
 
 Ramo is a fast, review-first diff viewer for the terminal. It turns working-tree changes, revision ranges, patches, and direct file comparisons into one keyboard-first review surface.
 
-It is written entirely in Rust and needs no Node.js, Bun, TypeScript, browser, or language runtime. The normal terminal workflow remains one native `ramo` executable. Release archives also include the optional native `ramo-server` companion for private local-AI Review Maps and phone access. Ramo includes Hunk-compatible review workflows while keeping Vim-style selection, Markdown comments, tmux sending, live agent sessions, and optional Pi integration. Hunk's top menu bar and dropdowns are intentionally excluded.
+It is written entirely in Rust and needs no Node.js, Bun, TypeScript, browser, or language runtime. The normal terminal workflow remains one native `ramo` executable. Ramo includes Hunk-compatible review workflows while keeping Vim-style selection, Markdown comments, tmux sending, live agent sessions, and optional Pi integration. Hunk's top menu bar and dropdowns are intentionally excluded.
 
 ```bash
 # Review everything changed on the current branch since it diverged from main
@@ -27,8 +27,6 @@ Or install the Rust package directly:
 
 ```bash
 cargo install --git https://github.com/carlosarraes/ramo --package ramo --locked
-# Optional local-AI/mobile companion:
-cargo install --git https://github.com/carlosarraes/ramo --package ramo-server --locked
 ```
 
 On Windows PowerShell:
@@ -38,74 +36,17 @@ Invoke-WebRequest https://raw.githubusercontent.com/carlosarraes/ramo/main/insta
 .\install.ps1
 ```
 
-The release matrix produces one archive containing `ramo` and the optional `ramo-server` companion for Linux, macOS, and Windows on x86-64 and ARM64. `install.sh` selects the Linux/macOS tarball; `install.ps1` selects the Windows zip and installs both `.exe` files under `%LOCALAPPDATA%\Programs\ramo` by default. Neither installer adds a language runtime or enables the background service automatically.
+The release matrix produces one archive containing `ramo` for Linux, macOS, and Windows on x86-64 and ARM64. `install.sh` selects the Linux/macOS tarball; `install.ps1` selects the Windows zip and installs `ramo.exe` under `%LOCALAPPDATA%\Programs\ramo` by default. Existing `ramo-server` installations are left in place.
 
 After a successful Unix install, the script checks for the legacy binary in the same install directory and asks before removing it. It never removes a similarly named program elsewhere on `PATH`. For unattended migration, set `RAMO_REMOVE_LEGACY=yes` or `RAMO_REMOVE_LEGACY=no`.
 
-### Private local-AI Review Maps
+### Review Maps
 
-Ramo can build a review-first map of a GitHub PR: exact file/addition/deletion facts appear immediately and entirely locally, while an AI model adds bounded summaries, risk cues, logical groups, and recommended review order.
+Ramo builds an exact Review Map locally from the diff, with file groups, paths, addition/deletion counts, and reviewed-file progress. It needs no server or AI provider.
 
-**From 0.1.0 the enrichment runs through the `pi` CLI against a remote provider, and it is off by default.** Enabling `[map] enabled = true` means every changed file's patch is sent to the configured provider when you open a pull request. The exact map — paths, counts, groups, order — is computed on your machine and still renders instantly with no network at all, so a disabled map costs you only the summaries.
+`ramo pr N` opens the Review Map first. Use `j`/`k` or arrows to move, `h`/`l` to fold or expand, Enter to open one file, `/` to filter, and `M` to switch between map and code. Lowercase `m` keeps its hunk-header binding. Local diffs remain code-first; press `M` for their deterministic map. To open pull requests directly on code, set `[map] start_on = false` or pass `--no-start-on-map`.
 
-The loopback Ollama path has not been deleted: `ramo-server` still speaks it, and it remains the option for private source that must not leave the machine. The companion binds only to loopback either way; Android reaches it through authenticated Tailscale Serve, and keeps working unchanged because only the server's backend changed.
-
-```bash
-ramo server setup --dry-run
-ramo server setup
-ramo server status
-ramo server pair
-```
-
-Setup is explicit and currently automated on Linux. It checks `gh`, a running Ollama service, Tailscale/MagicDNS, and `systemd --user` before writing anything. See [Private local Review Maps](docs/server.md) for the privacy boundary, pairing, cache commands, troubleshooting, and typed failures.
-
-`ramo pr N` opens the exact Review Map first. Use `j`/`k` or arrows to move, `h`/`l` to fold or expand, Enter to open one file, `/` to filter, and `M` to switch between map and code without rebuilding the review. Lowercase `m` keeps its existing hunk-header binding. Local diffs remain code-first; press `M` for their deterministic map. Pager mode never starts background analysis. To open pull requests directly on the code view instead, set `start_on_map = false` in the configuration or pass `--no-start-on-map`; the map stays one `M` away.
-
-The terminal enrichment client accepts only loopback HTTP and a paired-client token file. Exchange a five-minute pairing code locally, then point Ramo at the saved credential:
-
-Ramo reads its configuration from the platform config directory, which is **not** `~/.config` on
-macOS. Resolve it once and reuse it:
-
-```bash
-# Linux: ~/.config/ramo · macOS: ~/Library/Application Support/ramo
-case "$(uname -s)" in
-  Darwin) RAMO_CONFIG="$HOME/Library/Application Support/ramo" ;;
-  *)      RAMO_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/ramo" ;;
-esac
-mkdir -p "$RAMO_CONFIG"
-
-ramo-server pair
-# Replace PAIRING_CODE below with the printed code.
-curl -fsS http://127.0.0.1:47831/v1/pair/exchange \
-  -H 'Content-Type: application/json' \
-  -d '{"code":"PAIRING_CODE","label":"Ramo terminal"}' \
-  > "$RAMO_CONFIG/review-map-client.json"
-chmod 600 "$RAMO_CONFIG/review-map-client.json"
-```
-
-`ramo server setup` installs a **systemd** user unit and is Linux-only. On macOS run the service
-directly with `ramo-server serve` and pair as above; pairing works without the setup step.
-
-Add this to `~/.config/ramo/config.toml` using the resulting absolute path:
-
-```toml
-[map]
-enabled = true
-server = "http://127.0.0.1:47831"
-token_file = "/home/you/.config/ramo/review-map-client.json"
-# backend = "ollama"   # keep enrichment on this machine instead of the pi provider
-```
-
-`backend`, `provider`, `model`, and `effort` are read by `ramo-server`, which owns the model call.
-Restart the service after changing them.
-
-Without a token, server, or Ollama, the exact tree remains usable and the failure notice can be dismissed. Existing comments and publication state survive every map/code transition.
-
-### Android PR reviews
-
-Ramo also has a standalone, personal Android client for focused GitHub reviews: a two-tab inbox, map-first PR navigation, one-file unified diffs, Tokyo Night syntax colors, encrypted drafts, Viewed synchronization, and Comment/Approve/Request changes publication. Its GitHub review path uses a narrow fine-grained token and works without the laptop. Optional AI summaries pair to `ramo-server` over tailnet HTTPS; the phone sends only PR identity and expected head SHA, while raw code stays between GitHub and the laptop's local Ollama model.
-
-See [Ramo for Android](docs/android.md) for token setup, build/install commands, notification behavior, security details, and v1 limitations.
+Version 0.1.6 removes `ramo-server`, server-backed map enrichment, and the Android app. `ramo server ...` exits with an explicit removal error. Old `review_map_server`, `review_map_token_file`, and `ai_summaries` settings, including their `[map]` equivalents and model settings, produce warnings naming each removed key. Keep only `start_on` in `[map]`. Ask and chat continue to use Pi.
 
 ## Verified review inputs
 
@@ -357,7 +298,7 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 | `i` | Reveal/hide AI and agent notes |
 | `a` | Ask an AI about the change under the cursor; press it again inside the same lines to follow up (off by default; see Ask AI about the diff) |
 | `o` | Jump to the next ready AI answer |
-| `M` | Open the Review Map: the change grouped, ordered, and summarised. `M` again returns to the code |
+| `M` | Open the Review Map with file groups, counts, and progress. `M` again returns to the code |
 | `P` | In `ramo pr`, read the pull request description; `j`/`k`, `d`/`u`, `g`/`G` scroll and `P`, `q`, or Escape returns |
 | `L` | In `ramo pr`, read the Linear ticket the PR refers to. The identifier is inferred from the branch, title, or a Linear URL in the description; same scroll keys, `L` returns |
 | `C` | Open chat. Type a question and press Enter; press `C` again on an empty prompt to return to the diff while the reply arrives. Read-only: the model can read the repository but cannot change anything |
@@ -424,7 +365,7 @@ enabled = true
 model = "gpt-5.6-luna"
 ```
 
-The Review Map is a separate path with its own switch, `[map] enabled`, which is also off by default from 0.1.0.
+The Review Map is computed locally and uses no AI provider.
 
 Turn it on deliberately:
 

@@ -22,7 +22,6 @@ pub enum Action {
     Session(SessionCommand),
     DaemonServe,
     SkillPath,
-    Server(Vec<OsString>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +37,7 @@ pub enum CliError {
     InvalidDiffTargets(Vec<String>),
     UnsupportedIntegration(String),
     Session(String),
+    RemovedServer,
 }
 
 impl fmt::Display for CliError {
@@ -59,6 +59,7 @@ impl fmt::Display for CliError {
                 )
             }
             Self::Session(message) => formatter.write_str(message),
+            Self::RemovedServer => formatter.write_str("ramo-server was removed in 0.1.6"),
         }
     }
 }

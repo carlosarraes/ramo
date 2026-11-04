@@ -49,8 +49,6 @@ effort = "high"
 timeout_secs = 90
 
 [map]
-enabled = true
-model = "gpt-5.6-sol"
 start_on = false
 
 [chat]
@@ -76,8 +74,6 @@ command = "lnr"
     assert_eq!(resolved.ask_model, "gpt-5.6-luna");
     assert_eq!(resolved.ask_thinking, "high");
     assert_eq!(resolved.ask_timeout_secs, 90);
-    assert!(resolved.ai_summaries);
-    assert_eq!(resolved.map_model, "gpt-5.6-sol");
     assert!(!resolved.start_on_map);
     assert!(resolved.chat_enabled);
     assert_eq!(resolved.chat_effort, "low");
@@ -93,10 +89,9 @@ fn a_section_beats_the_legacy_flat_key_it_replaced() {
 
 #[test]
 fn legacy_flat_keys_are_still_read_so_nothing_hard_fails() {
-    let resolved = resolve("ask_enabled = true\nask_thinking = \"low\"\nai_summaries = true\n");
+    let resolved = resolve("ask_enabled = true\nask_thinking = \"low\"\n");
     assert!(resolved.ask_enabled);
     assert_eq!(resolved.ask_thinking, "low");
-    assert!(resolved.ai_summaries);
 }
 
 #[test]
@@ -121,12 +116,10 @@ fn section_values_are_validated_like_the_flat_keys_were() {
             "[ask]\neffort = \"maximum\"\n",
             "[ask] effort must be one of",
         ),
-        ("[map]\ntimeout_secs = 0\n", "[map] timeout_secs must be"),
         (
             "[chat]\nprovider = \"two words\"\n",
             "[chat] provider must not contain whitespace",
         ),
-        ("[map]\nserver = \"https://example.com\"\n", "loopback"),
         (
             "[linear]\ncommand = \"linear issue\"\n",
             "[linear] command must be a single executable",
@@ -261,30 +254,6 @@ fn both_spellings_of_theme_parse_because_the_key_collides_with_its_section() {
     assert!(
         std::fs::read_to_string(&user).unwrap().contains("vesper"),
         "migrating must not delete the [theme] table"
-    );
-}
-
-#[test]
-fn the_map_backend_selects_the_analyzer_and_rejects_anything_else() {
-    assert_eq!(
-        resolve("[map]\nbackend = \"ollama\"\n").map_backend,
-        "ollama"
-    );
-    assert_eq!(resolve("").map_backend, "pi", "pi is the default backend");
-
-    let temp = tempfile::tempdir().unwrap();
-    let user = temp.path().join("config.toml");
-    std::fs::write(&user, "[map]\nbackend = \"llama.cpp\"\n").unwrap();
-    let error = ConfigResolver::new(ConfigPaths {
-        user: Some(user),
-        repo: None,
-    })
-    .resolve(&patch_input())
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("[map] backend must be pi or ollama"),
-        "{error}"
     );
 }
 

@@ -1,4 +1,3 @@
-use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -18,7 +17,6 @@ use crate::pi_extension;
 use crate::process::command::SystemCommandExecutor;
 use crate::remote_review::RemoteReviewPublisher;
 use crate::review::{ContextSourceLoader, NativeContextSourceLoader};
-use crate::review_map::{ReviewMapClient, ReviewMapResolveRequest, ReviewMapRuntime};
 use crate::terminal::TerminalSession;
 use crate::ui::review::ReviewHeading;
 use crate::vcs::SystemCommandRunner;
@@ -34,7 +32,6 @@ pub enum StartupAction {
     Session,
     Daemon,
     Skill,
-    Server,
 }
 
 pub fn resolve_action(action: &Action) -> StartupAction {
@@ -47,7 +44,6 @@ pub fn resolve_action(action: &Action) -> StartupAction {
         Action::Session(_) => StartupAction::Session,
         Action::DaemonServe => StartupAction::Daemon,
         Action::SkillPath => StartupAction::Skill,
-        Action::Server(_) => StartupAction::Server,
     }
 }
 
@@ -104,41 +100,8 @@ pub fn run(invocation: Invocation) -> Result<ExitCode, AppError> {
             crate::session::run_daemon_from_environment()?;
             Ok(ExitCode::SUCCESS)
         }
-        Action::Server(arguments) => run_server_companion(&arguments),
         Action::Review(input) => run_review(input, invocation.output),
     }
-}
-
-pub fn companion_path(ramo_executable: &std::path::Path) -> PathBuf {
-    let file_name = if ramo_executable.extension() == Some(OsStr::new("exe")) {
-        "ramo-server.exe"
-    } else {
-        "ramo-server"
-    };
-    ramo_executable.with_file_name(file_name)
-}
-
-fn run_server_companion(arguments: &[OsString]) -> Result<ExitCode, AppError> {
-    let current = std::env::current_exe()?;
-    let companion = companion_path(&current);
-    if !companion.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "ramo-server is not installed; reinstall Ramo or run cargo install --path crates/ramo-server",
-        )
-        .into());
-    }
-    let status = std::process::Command::new(companion)
-        .args(arguments)
-        .stdin(std::process::Stdio::inherit())
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
-        .status()?;
-    let code = status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(1);
-    Ok(ExitCode::from(code))
 }
 
 fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCode, AppError> {
@@ -285,7 +248,6 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
         &loaded.changeset.files,
         pull_request.as_ref().map(|(context, _)| context),
         &resolved_config,
-        pager_mode,
         &cwd,
     );
 
@@ -299,17 +261,11 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     );
     app.set_review_heading(review_heading);
     match review_map_startup {
-        Ok(startup) => {
+        Ok(map) => {
             let start_on_map =
                 initial_screen(input.kind(), pager_mode, resolved_config.start_on_map)
                     == AppScreen::ReviewMap;
-            app.attach_review_map(startup.map, startup.runtime, start_on_map);
-            if let Some((client, request)) = startup.restart {
-                app.configure_review_map_retry(client, request);
-            }
-            if let Some((code, message)) = startup.failure {
-                app.set_review_map_failure(code, message);
-            }
+            app.attach_review_map(map, start_on_map);
         }
         Err(message) => {
             eprintln!("ramo: Review Map disabled: {message}");
@@ -386,20 +342,12 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-struct ReviewMapStartup {
-    map: ramo_core::review_map::ReviewMap,
-    runtime: Option<ReviewMapRuntime>,
-    restart: Option<(ReviewMapClient, ReviewMapResolveRequest)>,
-    failure: Option<(ramo_core::review_map::ReviewMapFailureCode, String)>,
-}
-
 fn prepare_review_map(
     files: &[DiffFile],
     pull_request: Option<&crate::remote_review::PullRequestReviewContext>,
     config: &crate::config::ResolvedConfig,
-    pager_mode: bool,
     cwd: &std::path::Path,
-) -> Result<ReviewMapStartup, String> {
+) -> Result<ramo_core::review_map::ReviewMap, String> {
     let identity = pull_request.map_or_else(
         || ramo_core::review_map::ReviewMapIdentity {
             repository: format!("local/{}", cwd.display()),
@@ -415,7 +363,7 @@ fn prepare_review_map(
         },
     );
     let input = ramo_core::review_map::ReviewMapInput {
-        identity: identity.clone(),
+        identity,
         files: files.iter().map(review_map_input_file).collect(),
         codeowners: None,
     };
@@ -423,63 +371,7 @@ fn prepare_review_map(
         config.test_file_patterns.clone(),
         Vec::new(),
     );
-    let map = ramo_core::review_map::build_review_map(&input, &classifier)
-        .map_err(|error| error.to_string())?;
-    let Some(context) = pull_request else {
-        return Ok(ReviewMapStartup {
-            map,
-            runtime: None,
-            restart: None,
-            failure: None,
-        });
-    };
-    if pager_mode || !config.ai_summaries {
-        return Ok(ReviewMapStartup {
-            map,
-            runtime: None,
-            restart: None,
-            failure: None,
-        });
-    }
-    let unavailable = |message: String| ReviewMapStartup {
-        map: map.clone(),
-        runtime: None,
-        restart: None,
-        failure: Some((
-            ramo_core::review_map::ReviewMapFailureCode::ServerUnreachable,
-            message,
-        )),
-    };
-    let Some(token_file) = config.review_map_token_file.as_deref() else {
-        return Ok(unavailable(
-            "Laptop analysis unavailable · configure review_map_token_file".into(),
-        ));
-    };
-    let token = match read_review_map_token(token_file) {
-        Ok(token) => token,
-        Err(error) => {
-            return Ok(unavailable(format!(
-                "Laptop analysis unavailable · could not read {}: {error}",
-                token_file.display()
-            )));
-        }
-    };
-    let client = match ReviewMapClient::new(&config.review_map_server, token) {
-        Ok(client) => client,
-        Err(error) => return Ok(unavailable(error.to_string())),
-    };
-    let request = ReviewMapResolveRequest::new(
-        context.repository.clone(),
-        context.number,
-        context.captured_revision.clone(),
-    );
-    let runtime = ReviewMapRuntime::start(client.clone(), request.clone());
-    Ok(ReviewMapStartup {
-        map,
-        runtime: Some(runtime),
-        restart: Some((client, request)),
-        failure: None,
-    })
+    ramo_core::review_map::build_review_map(&input, &classifier).map_err(|error| error.to_string())
 }
 
 fn review_map_input_file(file: &DiffFile) -> ramo_core::review_map::ReviewMapInputFile {
@@ -512,34 +404,6 @@ fn local_revision(files: &[DiffFile]) -> String {
         revision.push_str(&file.stats.deletions.to_string());
     }
     revision
-}
-
-fn read_review_map_token(path: &std::path::Path) -> io::Result<String> {
-    const MAX_TOKEN_FILE: u64 = 16 * 1024;
-    let file = fs::File::open(path)?;
-    if file.metadata()?.len() > MAX_TOKEN_FILE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "client token file exceeds 16 KiB",
-        ));
-    }
-    let source = fs::read_to_string(path)?;
-    let token = serde_json::from_str::<serde_json::Value>(&source)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("token")
-                .and_then(|token| token.as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| source.trim().to_owned());
-    if token.is_empty() || token.contains(['\r', '\n']) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "client token file is malformed",
-        ));
-    }
-    Ok(token)
 }
 
 pub fn should_finish_local_annotations(

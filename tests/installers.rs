@@ -14,7 +14,7 @@ fn powershell_installer_maps_both_windows_archives_and_has_a_network_free_dry_ru
     }
     assert!(POWERSHELL_INSTALLER.contains("[switch]$DryRun"));
     assert!(POWERSHELL_INSTALLER.contains("ramo-${Target}.zip"));
-    assert!(POWERSHELL_INSTALLER.contains("ramo-server.exe"));
+    assert!(!POWERSHELL_INSTALLER.contains("ramo-server"));
 }
 
 #[cfg(unix)]
@@ -53,13 +53,7 @@ fn unix_installer_dry_run_selects_archives_without_network_or_filesystem_mutatio
             "{stdout}"
         );
         assert!(!install.path().join("ramo").exists());
-        assert!(
-            stdout.contains(&format!(
-                "Install: {}/ramo-server",
-                install.path().display()
-            )),
-            "{stdout}"
-        );
+        assert!(!stdout.contains("ramo-server"), "{stdout}");
         assert!(!install.path().join("ramo-server").exists());
     }
 }
@@ -228,4 +222,71 @@ fn unix_installer_keeps_the_legacy_binary_cleanly_without_a_controlling_tty() {
     assert!(legacy.exists());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Legacy pdiff binary remains"));
     assert!(output.stderr.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_installer_accepts_ramo_only_and_preserves_an_existing_server() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
+    for include_server in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let archive_dir = temp.path().join("archive");
+        let install = temp.path().join("install");
+        let bin = temp.path().join("bin");
+        for path in [&archive_dir, &install, &bin] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(archive_dir.join("ramo"), "new ramo").unwrap();
+        if include_server {
+            std::fs::write(archive_dir.join("ramo-server"), "bundled old server").unwrap();
+        }
+        std::fs::write(install.join("ramo-server"), "existing server").unwrap();
+        let archive = temp.path().join("release.tar.gz");
+        assert!(
+            std::process::Command::new("tar")
+                .arg("czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&archive_dir)
+                .arg(".")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let curl = bin.join("curl");
+        std::fs::write(
+            &curl,
+            r#"#!/bin/sh
+cp "$RAMO_TEST_ARCHIVE" "$4"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new("bash")
+            .arg(&script)
+            .arg("v0.1.6")
+            .env("RAMO_INSTALL_DIR", &install)
+            .env("RAMO_INSTALL_OS", "linux")
+            .env("RAMO_INSTALL_ARCH", "x86_64")
+            .env("RAMO_TEST_ARCHIVE", archive)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(install.join("ramo")).unwrap(),
+            "new ramo"
+        );
+        assert_eq!(
+            std::fs::read_to_string(install.join("ramo-server")).unwrap(),
+            "existing server"
+        );
+    }
 }

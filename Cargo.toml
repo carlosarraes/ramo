@@ -3,9 +3,6 @@ members = [
     ".",
     "crates/ramo-core",
     "crates/ramo-github",
-    "crates/ramo-mobile",
-    "crates/ramo-server",
-    "crates/uniffi-bindgen",
 ]
 resolver = "2"
 
@@ -25,7 +22,7 @@ debug = "line-tables-only"
 
 [package]
 name = "ramo"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 
 [lib]

@@ -1,6 +1,5 @@
 use crate::core::input::{LayoutMode, VcsId};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct CustomThemeConfig {
@@ -134,16 +133,7 @@ pub enum ChatLayout {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct MapSection {
-    pub enabled: Option<bool>,
-    /// `"pi"` (default) or `"ollama"`. Read by `ramo-server`, which owns the analyzer.
-    pub backend: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub timeout_secs: Option<u64>,
     pub start_on: Option<bool>,
-    pub server: Option<String>,
-    pub token_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -172,9 +162,6 @@ pub struct ConfigLayer {
     pub transparent_background_camel: Option<bool>,
     pub color_moved: Option<bool>,
     pub test_file_patterns: Option<Vec<String>>,
-    pub review_map_server: Option<String>,
-    pub review_map_token_file: Option<PathBuf>,
-    pub ai_summaries: Option<bool>,
     pub start_on_map: Option<bool>,
     pub tests_last: Option<bool>,
     pub ask_enabled: Option<bool>,
@@ -255,9 +242,6 @@ pub struct ResolvedConfig {
     pub transparent_background: bool,
     pub color_moved: bool,
     pub test_file_patterns: Vec<String>,
-    pub review_map_server: String,
-    pub review_map_token_file: Option<PathBuf>,
-    pub ai_summaries: bool,
     pub start_on_map: bool,
     pub tests_last: bool,
     pub ask_enabled: bool,
@@ -265,11 +249,6 @@ pub struct ResolvedConfig {
     pub ask_model: String,
     pub ask_thinking: String,
     pub ask_timeout_secs: u64,
-    pub map_backend: String,
-    pub map_provider: String,
-    pub map_model: String,
-    pub map_effort: String,
-    pub map_timeout_secs: u64,
     pub chat_enabled: bool,
     pub chat_provider: String,
     pub chat_model: String,
@@ -303,10 +282,6 @@ impl Default for ResolvedConfig {
             transparent_background: false,
             color_moved: true,
             test_file_patterns: Vec::new(),
-            review_map_server: "http://127.0.0.1:47831".into(),
-            review_map_token_file: None,
-            // The map now sends whole patches to a remote provider, so it opts in like Ask.
-            ai_summaries: false,
             start_on_map: true,
             tests_last: true,
             // Remote inference is opt-in: enabling it sends diff hunks off this machine.
@@ -315,11 +290,6 @@ impl Default for ResolvedConfig {
             ask_model: "gpt-5.6-luna".into(),
             ask_thinking: "max".into(),
             ask_timeout_secs: 180,
-            map_backend: "pi".into(),
-            map_provider: "openai-codex".into(),
-            map_model: "gpt-5.6-luna".into(),
-            map_effort: "max".into(),
-            map_timeout_secs: 180,
             chat_enabled: false,
             chat_provider: "openai-codex".into(),
             chat_model: "gpt-5.6-luna".into(),
@@ -370,13 +340,6 @@ impl ResolvedConfig {
         if let Some(patterns) = &layer.test_file_patterns {
             self.test_file_patterns.extend(patterns.iter().cloned());
         }
-        if let Some(server) = &layer.review_map_server {
-            self.review_map_server.clone_from(server);
-        }
-        if let Some(token_file) = &layer.review_map_token_file {
-            self.review_map_token_file = Some(token_file.clone());
-        }
-        apply(&mut self.ai_summaries, layer.ai_summaries);
         apply(&mut self.start_on_map, layer.start_on_map);
         apply(&mut self.tests_last, layer.tests_last);
         apply(&mut self.ask_enabled, layer.ask_enabled);
@@ -445,19 +408,7 @@ impl ResolvedConfig {
             self.ask_timeout_secs = timeout;
         }
 
-        apply(&mut self.ai_summaries, file.map.enabled);
-        assign(&mut self.map_backend, &file.map.backend);
-        assign(&mut self.map_provider, &file.map.provider);
-        assign(&mut self.map_model, &file.map.model);
-        assign(&mut self.map_effort, &file.map.effort);
-        if let Some(timeout) = file.map.timeout_secs {
-            self.map_timeout_secs = timeout;
-        }
         apply(&mut self.start_on_map, file.map.start_on);
-        assign(&mut self.review_map_server, &file.map.server);
-        if let Some(token_file) = &file.map.token_file {
-            self.review_map_token_file = Some(token_file.clone());
-        }
 
         apply(&mut self.chat_enabled, file.chat.agent.enabled);
         assign(&mut self.chat_provider, &file.chat.agent.provider);

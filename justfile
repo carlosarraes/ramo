@@ -101,40 +101,13 @@ release version:
       cat "$temporary" >"$manifest"
     }
 
-    update_version_assertion() {
-      local path="$1"
-      local marker="$2"
-      local temporary="$temporary_directory/${path//\//_}"
-      awk -v version="$version" -v marker="$marker" '
-        index($0, marker) {
-          if (match($0, /"[0-9]+\.[0-9]+\.[0-9]+"/)) {
-            before = substr($0, 1, RSTART - 1)
-            after = substr($0, RSTART + RLENGTH)
-            print before "\"" version "\"" after
-            updated = 1
-            next
-          }
-        }
-        { print }
-        END { if (!updated) exit 1 }
-      ' "$path" >"$temporary"
-      cat "$temporary" >"$path"
-    }
-
     for manifest in \
       Cargo.toml \
       crates/ramo-core/Cargo.toml \
-      crates/ramo-github/Cargo.toml \
-      crates/ramo-mobile/Cargo.toml \
-      crates/ramo-server/Cargo.toml \
-      crates/uniffi-bindgen/Cargo.toml
+      crates/ramo-github/Cargo.toml
     do
       update_package_version "$manifest"
     done
-    update_version_assertion crates/ramo-mobile/src/lib.rs 'super::core_version()'
-    update_version_assertion \
-      android/app/src/test/kotlin/io/github/carlosarraes/ramo/data/RamoBridgeTest.kt \
-      'bridge.coreVersion()'
 
     cargo check --workspace --quiet
     just check
@@ -142,12 +115,7 @@ release version:
     git add \
       Cargo.toml Cargo.lock \
       crates/ramo-core/Cargo.toml \
-      crates/ramo-github/Cargo.toml \
-      crates/ramo-mobile/Cargo.toml \
-      crates/ramo-server/Cargo.toml \
-      crates/uniffi-bindgen/Cargo.toml \
-      crates/ramo-mobile/src/lib.rs \
-      android/app/src/test/kotlin/io/github/carlosarraes/ramo/data/RamoBridgeTest.kt
+      crates/ramo-github/Cargo.toml
     if git diff --cached --quiet; then
       echo "error: version $version is already current; refusing an empty release" >&2
       exit 1
