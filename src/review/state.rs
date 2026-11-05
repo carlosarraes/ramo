@@ -2108,7 +2108,7 @@ impl ReviewController {
         } else if let Some(file_id) = self.selected_file_id.as_deref() {
             self.scroll_top = geometry
                 .file_section(file_id)
-                .map_or(0, |section| section.body_top);
+                .map_or(0, |section| section.header_top);
         } else {
             self.scroll_top = 0;
         }
@@ -2248,7 +2248,19 @@ impl ReviewController {
                 .as_ref()
                 .and_then(|key| self.geometry.as_ref()?.row_by_key(key))
             {
-                self.scroll_top = bound.top.saturating_sub(1).min(self.max_scroll_top());
+                self.scroll_top = if hunk_index == 0 {
+                    self.geometry
+                        .as_ref()
+                        .and_then(|geometry| {
+                            self.selected_file_id
+                                .as_deref()
+                                .and_then(|file_id| geometry.file_section(file_id))
+                        })
+                        .map_or(0, |section| section.header_top)
+                } else {
+                    bound.top.saturating_sub(1)
+                }
+                .min(self.max_scroll_top());
             }
         }
         self.refresh_snapshot();

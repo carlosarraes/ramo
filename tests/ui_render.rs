@@ -311,6 +311,69 @@ fn first_file_header_is_visible_without_the_sidebar() {
 }
 
 #[test]
+fn first_file_header_stays_visible_after_viewport_settle_with_leading_gap() {
+    let mut first = file("src/first.rs", FileChangeKind::Modified, 2);
+    first.hunks[0].old_start = 29;
+    first.hunks[0].new_start = 29;
+    first.hunks[0].header = "@@ -29,2 +29,2 @@ render_target".into();
+    let mut controller = ReviewController::new(
+        vec![first, file("src/second.rs", FileChangeKind::Modified, 20)],
+        ReviewOptions::default(),
+    );
+    let initial_view = Viewport {
+        width: 100,
+        height: 8,
+    };
+
+    let initial_frame = text(&render_controller(100, 8, &mut controller));
+    let initial = controller.snapshot(initial_view).clone();
+    assert_eq!(initial.scroll_top, 0);
+    assert!(
+        initial_frame.find("src/first.rs").unwrap()
+            < initial_frame.find("unchanged lines").unwrap()
+    );
+
+    let settled_frame = text(&render_controller(100, 7, &mut controller));
+    let settled = controller
+        .snapshot(Viewport {
+            width: 100,
+            height: 7,
+        })
+        .clone();
+    assert_eq!(settled.scroll_top, 0);
+    assert!(
+        settled_frame.find("src/first.rs").unwrap()
+            < settled_frame.find("unchanged lines").unwrap()
+    );
+}
+
+#[test]
+fn selecting_first_file_keeps_its_header_visible_with_leading_gap() {
+    let mut first = file("src/first.rs", FileChangeKind::Modified, 2);
+    first.hunks[0].old_start = 29;
+    first.hunks[0].new_start = 29;
+    first.hunks[0].header = "@@ -29,2 +29,2 @@ render_target".into();
+    let mut controller = ReviewController::new(
+        vec![first, file("src/second.rs", FileChangeKind::Modified, 20)],
+        ReviewOptions::default(),
+    );
+    let viewport = Viewport {
+        width: 100,
+        height: 8,
+    };
+
+    controller.apply(
+        ReviewAction::SelectFile("file:src/first.rs".into()),
+        viewport,
+    );
+    let snapshot = controller.snapshot(viewport).clone();
+    let frame = text(&render_controller(100, 8, &mut controller));
+
+    assert_eq!(snapshot.scroll_top, 0);
+    assert!(frame.find("src/first.rs").unwrap() < frame.find("unchanged lines").unwrap());
+}
+
+#[test]
 fn hunk_headers_can_occupy_zero_rows_and_file_states_render() {
     let mut binary = file("assets/image.bin", FileChangeKind::Modified, 0);
     binary.hunks.clear();

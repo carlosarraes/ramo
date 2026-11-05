@@ -16,7 +16,15 @@ pub(crate) fn capture_viewport_anchor(
     selected_file_id: Option<&str>,
     selected_hunk_index: Option<usize>,
 ) -> ViewportAnchor {
-    let row = geometry.row_at_offset(scroll_top);
+    let row = geometry
+        .row_at_offset(scroll_top)
+        .filter(|row| match row.owner {
+            RowOwner::File { file_index } => geometry
+                .sections
+                .get(file_index)
+                .is_some_and(|section| scroll_top >= section.body_top),
+            RowOwner::Trailer => true,
+        });
     ViewportAnchor {
         row_key: row.map(|row| row.key.clone()),
         intra_row: row.map_or(0, |row| scroll_top.saturating_sub(row.top)),
@@ -27,7 +35,7 @@ pub(crate) fn capture_viewport_anchor(
             })
             .map(|section| section.file_id.clone())
             .or_else(|| selected_file_id.map(str::to_owned)),
-        hunk_index: row.and_then(|row| row.hunk_index).or(selected_hunk_index),
+        hunk_index: row.and_then(|row| row.hunk_index.or(selected_hunk_index)),
         absolute_offset: scroll_top,
     }
 }
@@ -51,7 +59,7 @@ pub(crate) fn restore_viewport_anchor(geometry: &ReviewGeometry, anchor: &Viewpo
                 .file_id
                 .as_deref()
                 .and_then(|file_id| geometry.file_section(file_id))
-                .map(|section| section.body_top)
+                .map(|section| section.header_top)
         })
         .unwrap_or(anchor.absolute_offset);
     top.min(geometry.max_scroll_top())
@@ -111,6 +119,15 @@ mod tests {
             restored.saturating_sub(restored_row.top),
             anchor.intra_row.min(restored_row.height - 1)
         );
+    }
+
+    #[test]
+    fn header_zone_anchor_round_trips_to_the_file_header() {
+        let geometry = geometry(EffectiveLayout::Stack, false, 80);
+        assert!(geometry.max_scroll_top() > 0);
+        let anchor = capture_viewport_anchor(&geometry, 0, None, None);
+
+        assert_eq!(restore_viewport_anchor(&geometry, &anchor), 0);
     }
 
     #[test]
