@@ -23,6 +23,8 @@ pub enum InputMode {
     PrDescription,
     LinearTicket,
     Chat,
+    Hover,
+    References,
 }
 
 /// Readline-style editing applied to whichever text buffer currently has focus. Kept as one
@@ -76,8 +78,12 @@ pub enum AppAction {
     ToggleContext,
     BeginSelection,
     YankSelection,
-    SendSelection { reset_target: bool },
-    SendNote { reset_target: bool },
+    SendSelection {
+        reset_target: bool,
+    },
+    SendNote {
+        reset_target: bool,
+    },
     Suspend,
     OpenAgentSkill,
     CopyAgentSkill,
@@ -90,6 +96,11 @@ pub enum AppAction {
     EditOverallComment,
     SaveOverallComment,
     DismissMessage,
+    /// `g` was pressed in the review: the next key decides (`gg`, `gd`, `gr`).
+    BeginGoto,
+    GotoDefinition,
+    FindReferences,
+    Hover,
 }
 
 /// The keys that belong to no single screen: `Ctrl-Q` closes whatever is open, and M/L/P/C switch
@@ -167,6 +178,21 @@ pub fn map_key_event(event: KeyEvent, mode: InputMode, pager_mode: bool) -> Opti
             InputMode::OverallComment => map_overall_comment(event),
             InputMode::Message => match event.code {
                 KeyCode::Enter | KeyCode::Esc => Some(AppAction::DismissMessage),
+                _ => None,
+            },
+            InputMode::Hover => match event.code {
+                KeyCode::Down | KeyCode::Char('j') => Some(AppAction::MoveChoice(1)),
+                KeyCode::Up | KeyCode::Char('k') => Some(AppAction::MoveChoice(-1)),
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'K') => Some(AppAction::Cancel),
+                _ => None,
+            },
+            InputMode::References => match event.code {
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => Some(AppAction::MoveChoice(1)),
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                    Some(AppAction::MoveChoice(-1))
+                }
+                KeyCode::Enter => Some(AppAction::Confirm),
+                KeyCode::Esc | KeyCode::Char('q') => Some(AppAction::Cancel),
                 _ => None,
             },
         },
@@ -380,7 +406,9 @@ fn map_normal(event: KeyEvent) -> Option<AppAction> {
             delta: -1,
             unit: ScrollUnit::HalfPage,
         }),
-        KeyCode::Char('g') | KeyCode::Home => review(ReviewAction::JumpTop),
+        KeyCode::Char('g') => Some(AppAction::BeginGoto),
+        KeyCode::Home => review(ReviewAction::JumpTop),
+        KeyCode::Char('K') => Some(AppAction::Hover),
         KeyCode::Char('G') | KeyCode::End => review(ReviewAction::JumpBottom),
         KeyCode::Char('[') => review(ReviewAction::MoveHunk(-1)),
         KeyCode::Char(']') => review(ReviewAction::MoveHunk(1)),
@@ -416,6 +444,24 @@ fn map_normal(event: KeyEvent) -> Option<AppAction> {
         KeyCode::Esc => Some(AppAction::Cancel),
         _ => None,
     }
+}
+
+/// The key after a review `g`: `g` jumps to the top, `d` and `r` ask the language server for
+/// the definition or references. Anything else cancels the prefix without moving.
+pub fn map_goto_key(event: KeyEvent, pager_mode: bool) -> Option<AppAction> {
+    if event
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return None;
+    }
+    let action = match event.code {
+        KeyCode::Char('g') => AppAction::Review(ReviewAction::JumpTop),
+        KeyCode::Char('d') => AppAction::GotoDefinition,
+        KeyCode::Char('r') => AppAction::FindReferences,
+        _ => return None,
+    };
+    (!pager_mode || pager_action(&action)).then_some(action)
 }
 
 fn map_review_map(event: KeyEvent) -> Option<AppAction> {
@@ -559,5 +605,6 @@ fn pager_action(action: &AppAction) -> bool {
             | AppAction::BeginSelection
             | AppAction::YankSelection
             | AppAction::Suspend
+            | AppAction::BeginGoto
     )
 }

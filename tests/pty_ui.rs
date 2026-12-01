@@ -370,7 +370,7 @@ fn semantic_navigation_moves_the_rendered_cursor_without_startup_input() {
     process.wait_for_cursor("SECOND_HUNK_CURSOR_LINE", selected);
     process.send("G");
     process.wait_for_cursor("FINAL_CURSOR_LINE", selected);
-    process.send("g");
+    process.send("gg");
     process.wait_for_cursor("FIRST_CURSOR_LINE", selected);
     process.send("q");
     assert_eq!(process.wait(), 0);

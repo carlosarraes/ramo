@@ -154,6 +154,49 @@ struct ReviewLaunch {
     heading: Option<ReviewHeading>,
     chapters: Option<(crate::pr_map::ChapterSession, Vec<String>)>,
     finish_local_annotations: bool,
+    lsp: LspSetup,
+}
+
+/// How language servers find the head version of the reviewed files.
+enum LspSetup {
+    /// The files are on disk under the review's editor base.
+    Local,
+    /// A pull request head, materialized on first use. `None` when the repository top level
+    /// could not be found, which leaves the LSP keys explaining that.
+    PullRequest(Option<crate::lsp::PullRequestHead>),
+}
+
+fn repository_top_level(cwd: &std::path::Path) -> Option<PathBuf> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["rev-parse", "--show-toplevel"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let path = String::from_utf8(output.stdout).ok()?;
+    (output.status.success() && !path.trim().is_empty()).then(|| PathBuf::from(path.trim()))
+}
+
+fn pull_request_head(
+    cwd: &std::path::Path,
+    forge: crate::pr_map::model::Forge,
+    repository: &str,
+    number: u64,
+    head_sha: &str,
+    head_ref: &str,
+) -> LspSetup {
+    LspSetup::PullRequest(
+        repository_top_level(cwd).map(|repo_dir| crate::lsp::PullRequestHead {
+            repo_dir,
+            forge,
+            repository: repository.to_owned(),
+            number,
+            head_sha: head_sha.to_owned(),
+            head_ref: head_ref.to_owned(),
+        }),
+    )
 }
 
 fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCode, AppError> {
@@ -207,6 +250,17 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     };
 
     let finish_local_annotations = !matches!(input, ReviewInput::PullRequest { .. });
+    let lsp = match pull_request.as_ref() {
+        Some((context, _)) => pull_request_head(
+            &cwd,
+            crate::pr_map::model::Forge::Github,
+            &context.repository,
+            context.number,
+            &context.captured_revision,
+            &context.head_ref,
+        ),
+        None => LspSetup::Local,
+    };
     launch_review(ReviewLaunch {
         input,
         review_output,
@@ -219,6 +273,7 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
         heading: None,
         chapters: None,
         finish_local_annotations,
+        lsp,
     })
 }
 
@@ -271,6 +326,14 @@ fn run_map(command: MapCommand, review_output: ReviewOutput) -> Result<ExitCode,
         reload_plan: crate::input::ReloadPlan::None,
         agent_context: crate::notes::AgentContextSource::None,
     };
+    let lsp = pull_request_head(
+        &setup.cwd,
+        snapshot.forge,
+        &snapshot.repository,
+        snapshot.number,
+        &snapshot.head_sha,
+        &snapshot.head_ref,
+    );
     let session = crate::pr_map::ChapterSession {
         map: prepared.map,
         files,
@@ -288,6 +351,7 @@ fn run_map(command: MapCommand, review_output: ReviewOutput) -> Result<ExitCode,
         heading: Some(heading),
         chapters: Some((session, prepared.reviewed)),
         finish_local_annotations: true,
+        lsp,
     })
 }
 
@@ -304,6 +368,7 @@ fn launch_review(launch: ReviewLaunch) -> Result<ExitCode, AppError> {
         heading,
         chapters,
         finish_local_annotations,
+        lsp,
     } = launch;
     let ReviewSetup {
         cwd,
@@ -421,6 +486,16 @@ fn launch_review(launch: ReviewLaunch) -> Result<ExitCode, AppError> {
     }
     if let Some((context, publisher)) = pull_request {
         app.attach_pull_request(context, publisher);
+    }
+    let lsp_workspace = match lsp {
+        _ if pager_mode => None,
+        LspSetup::Local => Some(crate::lsp::LspWorkspace::Local {
+            root: editor_base.clone(),
+        }),
+        LspSetup::PullRequest(head) => head.map(crate::lsp::LspWorkspace::PullRequest),
+    };
+    if let Some(workspace) = lsp_workspace {
+        app.attach_lsp(crate::lsp::LspService::new(workspace));
     }
     // After the pull request, because that is what a conversation is keyed on.
     app.set_project_root(cwd.clone());

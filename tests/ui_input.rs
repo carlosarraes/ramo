@@ -7,7 +7,7 @@ use ramo::diff::model::{
 };
 use ramo::review::{ReviewAction, ReviewSide, ScrollUnit, Viewport};
 use ramo::review_map::{ReviewMapAction, ReviewMapRow};
-use ramo::ui::input::{AppAction, InputMode, PrScroll, map_key_event};
+use ramo::ui::input::{AppAction, InputMode, PrScroll, map_goto_key, map_key_event};
 use ramo_core::review_map::{
     ClassifierConfig, ReviewMapIdentity, ReviewMapInput, ReviewMapInputFile, build_review_map,
 };
@@ -80,10 +80,7 @@ fn direct_hunk_keymap_has_no_menu_binding() {
                 unit: ScrollUnit::HalfPage,
             }),
         ),
-        (
-            key(KeyCode::Char('g')),
-            AppAction::Review(ReviewAction::JumpTop),
-        ),
+        (key(KeyCode::Char('g')), AppAction::BeginGoto),
         (
             key(KeyCode::Char('G')),
             AppAction::Review(ReviewAction::JumpBottom),
@@ -1047,4 +1044,162 @@ fn ctrl_w_is_still_delete_word_back_in_every_text_mode() {
             "{mode:?}"
         );
     }
+}
+
+#[test]
+fn g_is_a_prefix_for_top_definition_and_references() {
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('g')), InputMode::Normal, false),
+        Some(AppAction::BeginGoto)
+    );
+    assert_ne!(
+        map_key_event(key(KeyCode::Char('g')), InputMode::Normal, false),
+        Some(AppAction::Review(ReviewAction::JumpTop))
+    );
+    assert_eq!(
+        map_goto_key(key(KeyCode::Char('g')), false),
+        Some(AppAction::Review(ReviewAction::JumpTop))
+    );
+    assert_eq!(
+        map_goto_key(key(KeyCode::Char('d')), false),
+        Some(AppAction::GotoDefinition)
+    );
+    assert_eq!(
+        map_goto_key(key(KeyCode::Char('r')), false),
+        Some(AppAction::FindReferences)
+    );
+    for code in [KeyCode::Esc, KeyCode::Char('x'), KeyCode::Char('j')] {
+        assert_eq!(map_goto_key(key(code), false), None);
+    }
+    assert_eq!(map_goto_key(controlled(KeyCode::Char('d')), false), None);
+    // Pager mode keeps `gg` but has no language server.
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('g')), InputMode::Normal, true),
+        Some(AppAction::BeginGoto)
+    );
+    assert_eq!(
+        map_goto_key(key(KeyCode::Char('g')), true),
+        Some(AppAction::Review(ReviewAction::JumpTop))
+    );
+    assert_eq!(map_goto_key(key(KeyCode::Char('d')), true), None);
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('K')), InputMode::Normal, true),
+        None
+    );
+}
+
+#[test]
+fn k_is_hover_and_neighbouring_keys_keep_their_bindings() {
+    assert_eq!(
+        map_key_event(shifted(KeyCode::Char('K')), InputMode::Normal, false),
+        Some(AppAction::Hover)
+    );
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('K')), InputMode::Normal, false),
+        Some(AppAction::Hover)
+    );
+    let unchanged = [
+        ('[', AppAction::Review(ReviewAction::MoveHunk(-1))),
+        (']', AppAction::Review(ReviewAction::MoveHunk(1))),
+        ('w', AppAction::Review(ReviewAction::ToggleWrap)),
+        (
+            'b',
+            AppAction::Review(ReviewAction::Scroll {
+                delta: -1,
+                unit: ScrollUnit::Page,
+            }),
+        ),
+        ('r', AppAction::Review(ReviewAction::Reload)),
+        ('G', AppAction::Review(ReviewAction::JumpBottom)),
+        ('k', AppAction::Review(ReviewAction::MoveCursor(-1))),
+    ];
+    for (character, action) in unchanged {
+        assert_eq!(
+            map_key_event(key(KeyCode::Char(character)), InputMode::Normal, false),
+            Some(action),
+            "{character}"
+        );
+    }
+    assert_eq!(
+        map_key_event(key(KeyCode::Home), InputMode::Normal, false),
+        Some(AppAction::Review(ReviewAction::JumpTop))
+    );
+}
+
+#[test]
+fn hover_and_reference_overlays_own_their_keys() {
+    for code in [
+        KeyCode::Esc,
+        KeyCode::Enter,
+        KeyCode::Char('q'),
+        KeyCode::Char('K'),
+    ] {
+        assert_eq!(
+            map_key_event(key(code), InputMode::Hover, false),
+            Some(AppAction::Cancel)
+        );
+    }
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('j')), InputMode::Hover, false),
+        Some(AppAction::MoveChoice(1))
+    );
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('k')), InputMode::References, false),
+        Some(AppAction::MoveChoice(-1))
+    );
+    assert_eq!(
+        map_key_event(key(KeyCode::Enter), InputMode::References, false),
+        Some(AppAction::Confirm)
+    );
+    assert_eq!(
+        map_key_event(key(KeyCode::Esc), InputMode::References, false),
+        Some(AppAction::Cancel)
+    );
+    assert_eq!(
+        map_key_event(key(KeyCode::Char('r')), InputMode::References, false),
+        None
+    );
+}
+
+fn selected_new_line(app: &mut App, view: Viewport) -> Option<u32> {
+    app.review_controller
+        .snapshot(view)
+        .selected_position
+        .as_ref()
+        .and_then(|position| position.new_line)
+}
+
+#[test]
+fn the_review_needs_gg_to_jump_to_the_top() {
+    let mut app = App::new_with_config(vec![review_file()], &ResolvedConfig::default(), false);
+    let view = Viewport {
+        width: 180,
+        height: 8,
+    };
+    for _ in 0..5 {
+        app.handle_ui_key(key(KeyCode::Char('j')), view);
+    }
+    assert_eq!(selected_new_line(&mut app, view), Some(6));
+
+    // `g` alone does nothing yet; an unbound second key cancels without moving.
+    app.handle_ui_key(key(KeyCode::Char('g')), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(6));
+    app.handle_ui_key(key(KeyCode::Char('x')), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(6));
+    // The cancelled prefix does not linger: `j` moves as usual.
+    app.handle_ui_key(key(KeyCode::Char('j')), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(7));
+
+    app.handle_ui_key(key(KeyCode::Char('g')), view);
+    app.handle_ui_key(key(KeyCode::Esc), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(7));
+
+    app.handle_ui_key(key(KeyCode::Char('g')), view);
+    app.handle_ui_key(key(KeyCode::Char('g')), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(1));
+
+    app.handle_ui_key(key(KeyCode::Char('G')), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(30));
+    app.handle_ui_key(key(KeyCode::Home), view);
+    assert_eq!(selected_new_line(&mut app, view), Some(1));
 }

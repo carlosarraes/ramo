@@ -17,6 +17,7 @@ use crate::config::{
     ResolvedConfig, ViewPreferenceChanges, ViewPreferences, save_view_preferences,
 };
 use crate::diff::model::{DiffFile, DiffLine, LineType};
+use crate::lsp::{LspEvent, LspLocation, LspQuery, LspService};
 use crate::process::command::SystemCommandExecutor;
 use crate::process::editor::{EditorLauncher, build_editor_command};
 use crate::remote_review::{
@@ -37,7 +38,9 @@ use crate::terminal::TerminalSession;
 use crate::ui::dialogs::{DialogOverlay, ThemeSelection};
 use crate::ui::document::ScrollableDocument;
 use crate::ui::highlight::HighlightCache;
-use crate::ui::input::{AppAction, InputMode, PrScroll, TextEdit, map_key_event, map_mouse_event};
+use crate::ui::input::{
+    AppAction, InputMode, PrScroll, TextEdit, map_goto_key, map_key_event, map_mouse_event,
+};
 use crate::ui::linear_ticket::LinearTicketWidget;
 use crate::ui::pr_description::PrDescriptionWidget;
 use crate::ui::review::{ReviewFooter, ReviewHeader, ReviewHeading, ReviewWidget};
@@ -336,6 +339,46 @@ pub struct App {
     chat_store: Option<crate::chat::store::ChatStore>,
     chat_key: Option<ramo_core::chat::ConversationKey>,
     chat_dirty: bool,
+    /// `g` was pressed in the review and the next key completes `gg`, `gd` or `gr`.
+    goto_prefix: bool,
+    lsp: Option<LspService>,
+    /// The query waiting on the language server; answers to anything else are stale.
+    lsp_pending: Option<(u64, LspQuery)>,
+    lsp_message: Option<(String, String)>,
+    hover: Option<HoverState>,
+    references: Option<ReferenceList>,
+}
+
+struct HoverState {
+    text: String,
+    scroll: usize,
+}
+
+struct ReferenceList {
+    title: String,
+    locations: Vec<LspLocation>,
+    entries: Vec<(String, String)>,
+    selected: usize,
+}
+
+impl ReferenceList {
+    fn new(title: &str, locations: Vec<LspLocation>) -> Self {
+        let entries = locations
+            .iter()
+            .map(|location| {
+                (
+                    format!("{}:{}", location.display_path(), location.line),
+                    location.snippet.clone(),
+                )
+            })
+            .collect();
+        Self {
+            title: format!("{title} ({})", locations.len()),
+            locations,
+            entries,
+            selected: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,7 +642,19 @@ impl App {
             chat_store: None,
             chat_key: None,
             chat_dirty: false,
+            goto_prefix: false,
+            lsp: None,
+            lsp_pending: None,
+            lsp_message: None,
+            hover: None,
+            references: None,
         }
+    }
+
+    /// Enables `K`, `gd` and `gr`. Without a service those keys explain that this review has no
+    /// source tree for a language server.
+    pub fn attach_lsp(&mut self, service: LspService) {
+        self.lsp = Some(service);
     }
 
     pub fn attach_review_map(&mut self, map: ramo_core::review_map::ReviewMap, start_on_map: bool) {
@@ -882,6 +937,7 @@ impl App {
                 needs_redraw |= self.poll_startup_notices(Instant::now());
                 needs_redraw |= self.poll_ask(viewport);
                 needs_redraw |= self.poll_chat();
+                needs_redraw |= self.poll_lsp(viewport);
                 if event::poll(Duration::from_millis(50))? {
                     match event::read()? {
                         Event::Key(key) => self.handle_key(key, viewport),
@@ -942,6 +998,9 @@ impl App {
         // Writing here is what records it as interrupted rather than leaving it pending forever.
         self.chat_dirty = true;
         self.persist_chat();
+        if let Some(mut lsp) = self.lsp.take() {
+            lsp.shutdown(Duration::from_secs(4));
+        }
         let disable_result = terminal.disable_mouse_capture();
         run_result?;
         disable_result?;
@@ -961,7 +1020,10 @@ impl App {
         let editor = match std::env::var("EDITOR") {
             Ok(editor) if !editor.trim().is_empty() => editor,
             _ => {
-                self.toast = Some("$EDITOR is not set".into());
+                self.toast = Some(match line {
+                    Some(line) => format!("$EDITOR is not set; cannot open {path}:{line}"),
+                    None => format!("$EDITOR is not set; cannot open {path}"),
+                });
                 return Ok(());
             }
         };
@@ -1360,6 +1422,35 @@ impl App {
                     area,
                 );
             }
+            InputMode::Message if self.lsp_message.is_some() => {
+                if let Some((title, body)) = &self.lsp_message {
+                    frame.render_widget(
+                        DialogOverlay::message(&self.review_theme, title, body),
+                        area,
+                    );
+                }
+            }
+            InputMode::Hover => {
+                if let Some(hover) = &self.hover {
+                    frame.render_widget(
+                        DialogOverlay::hover(&self.review_theme, &hover.text, hover.scroll),
+                        area,
+                    );
+                }
+            }
+            InputMode::References => {
+                if let Some(list) = &self.references {
+                    frame.render_widget(
+                        DialogOverlay::references(
+                            &self.review_theme,
+                            &list.title,
+                            &list.entries,
+                            list.selected,
+                        ),
+                        area,
+                    );
+                }
+            }
             InputMode::Message => {
                 if let Some(session) = &self.remote_review {
                     frame.render_widget(
@@ -1410,6 +1501,15 @@ impl App {
     }
 
     pub fn handle_ui_key(&mut self, key: KeyEvent, viewport: Viewport) {
+        if std::mem::take(&mut self.goto_prefix) {
+            self.toast = None;
+            if self.input_mode == InputMode::Normal
+                && let Some(action) = map_goto_key(key, self.pager_mode)
+            {
+                self.apply_app_action(action, viewport);
+            }
+            return;
+        }
         if let Some(action) = map_key_event(key, self.input_mode, self.pager_mode) {
             self.apply_app_action(action, viewport);
         }
@@ -1504,6 +1604,7 @@ impl App {
                             .apply(ReviewAction::ExpandCompactedFile(file_id), viewport);
                     }
                     Some(ReviewHit::Diff(anchor)) => {
+                        self.review_controller.note_click(anchor, viewport);
                         self.review_keyboard_anchor = None;
                         self.review_mouse_drag = Some(ReviewMouseDrag::Selection {
                             anchor,
@@ -1650,6 +1751,23 @@ impl App {
             }
             AppAction::Cancel => self.cancel_input(viewport),
             AppAction::Confirm => self.confirm_input(viewport),
+            AppAction::MoveChoice(delta) if self.input_mode == InputMode::Hover => {
+                if let Some(hover) = &mut self.hover {
+                    hover.scroll = hover
+                        .scroll
+                        .saturating_add_signed(delta as isize)
+                        .min(hover.text.lines().count().saturating_sub(1));
+                }
+            }
+            AppAction::MoveChoice(delta) if self.input_mode == InputMode::References => {
+                if let Some(list) = &mut self.references
+                    && !list.locations.is_empty()
+                {
+                    list.selected = (list.selected as i64 + i64::from(delta))
+                        .rem_euclid(list.locations.len() as i64)
+                        as usize;
+                }
+            }
             AppAction::MoveChoice(delta) => {
                 if let Some(selection) = &mut self.theme_selection {
                     selection.move_by(delta);
@@ -1765,6 +1883,17 @@ impl App {
                 self.input_mode = InputMode::VerdictPrompt;
             }
             AppAction::DismissMessage => self.dismiss_remote_message(),
+            AppAction::BeginGoto => {
+                self.goto_prefix = true;
+                self.toast = Some(if self.pager_mode {
+                    "g… (g top)".into()
+                } else {
+                    "g… (g top · d definition · r references)".into()
+                });
+            }
+            AppAction::GotoDefinition => self.start_lsp_query(LspQuery::Definition, viewport),
+            AppAction::FindReferences => self.start_lsp_query(LspQuery::References, viewport),
+            AppAction::Hover => self.start_lsp_query(LspQuery::Hover, viewport),
         }
     }
 
@@ -2312,6 +2441,160 @@ impl App {
         }
     }
 
+    fn start_lsp_query(&mut self, query: LspQuery, viewport: Viewport) {
+        if self.lsp.is_none() {
+            self.show_lsp_message(
+                "Language server unavailable",
+                "This review has no source tree on disk for a language server.",
+            );
+            return;
+        }
+        if let Some((_, pending)) = self.lsp_pending {
+            self.toast = Some(format!("LSP: still waiting for {}…", pending.label()));
+            return;
+        }
+        let cursor = match self.review_controller.head_cursor(viewport) {
+            Ok(cursor) => cursor,
+            Err(refusal) => {
+                self.toast = Some(refusal.message(query.label()));
+                return;
+            }
+        };
+        let label = format!("LSP: {} {}:{}…", query.label(), cursor.path, cursor.line);
+        if let Some(service) = self.lsp.as_mut() {
+            let id = service.submit(query, cursor);
+            self.lsp_pending = Some((id, query));
+            self.toast = Some(label);
+        }
+    }
+
+    /// The query currently in flight, for tests and the session snapshot.
+    pub fn pending_lsp_query(&self) -> Option<LspQuery> {
+        self.lsp_pending.map(|(_, query)| query)
+    }
+
+    pub fn hover_text(&self) -> Option<&str> {
+        self.hover.as_ref().map(|hover| hover.text.as_str())
+    }
+
+    pub fn reference_entries(&self) -> Option<&[(String, String)]> {
+        self.references.as_ref().map(|list| list.entries.as_slice())
+    }
+
+    pub fn lsp_message(&self) -> Option<&(String, String)> {
+        self.lsp_message.as_ref()
+    }
+
+    /// Applies language-server results. Public so tests can drive the loop without a terminal.
+    pub fn poll_lsp(&mut self, viewport: Viewport) -> bool {
+        let Some(service) = self.lsp.as_mut() else {
+            return false;
+        };
+        let events = service.poll();
+        let worker_gone = !service.is_running();
+        let mut changed = !events.is_empty();
+        for event in events {
+            self.apply_lsp_event(event, viewport);
+        }
+        if worker_gone && let Some((id, _)) = self.lsp_pending {
+            self.apply_lsp_event(
+                LspEvent::Failed {
+                    id,
+                    message: "The language server worker stopped unexpectedly.".into(),
+                },
+                viewport,
+            );
+            changed = true;
+        }
+        changed
+    }
+
+    fn apply_lsp_event(&mut self, event: LspEvent, viewport: Viewport) {
+        let pending = self.lsp_pending.map(|(id, _)| id);
+        let current = |id: u64| pending == Some(id);
+        match event {
+            LspEvent::Status(text) => {
+                if pending.is_some() {
+                    self.toast = Some(text);
+                }
+            }
+            LspEvent::Hover { id, text } if current(id) => {
+                self.lsp_pending = None;
+                self.toast = None;
+                if self.can_show_lsp_result() {
+                    self.hover = Some(HoverState { text, scroll: 0 });
+                    self.input_mode = InputMode::Hover;
+                }
+            }
+            LspEvent::Locations {
+                id,
+                query,
+                locations,
+            } if current(id) => {
+                self.lsp_pending = None;
+                self.toast = None;
+                if !self.can_show_lsp_result() {
+                    return;
+                }
+                if locations.len() == 1 {
+                    self.open_location(&locations[0], viewport);
+                } else {
+                    let title = match query {
+                        LspQuery::References => "References",
+                        LspQuery::Definition | LspQuery::Hover => "Definitions",
+                    };
+                    self.references = Some(ReferenceList::new(title, locations));
+                    self.input_mode = InputMode::References;
+                }
+            }
+            LspEvent::Empty { id, message } if current(id) => {
+                self.lsp_pending = None;
+                self.toast = Some(message);
+            }
+            LspEvent::Failed { id, message } if current(id) => {
+                self.lsp_pending = None;
+                if self.can_show_lsp_result() {
+                    self.toast = None;
+                    self.show_lsp_message("Language server", &message);
+                } else {
+                    self.toast = Some(message);
+                }
+            }
+            LspEvent::Hover { .. }
+            | LspEvent::Locations { .. }
+            | LspEvent::Empty { .. }
+            | LspEvent::Failed { .. } => {}
+        }
+    }
+
+    /// A result arriving while the reviewer types a note or reads another screen is dropped
+    /// rather than stealing focus.
+    fn can_show_lsp_result(&self) -> bool {
+        self.screen == AppScreen::Review && self.input_mode == InputMode::Normal
+    }
+
+    fn show_lsp_message(&mut self, title: &str, body: &str) {
+        self.lsp_message = Some((title.to_owned(), body.to_owned()));
+        self.input_mode = InputMode::Message;
+    }
+
+    /// Jumps to a location that is a row of the diff, otherwise opens it in `$EDITOR`.
+    fn open_location(&mut self, location: &LspLocation, viewport: Viewport) {
+        if let Some(relative) = &location.relative
+            && self
+                .review_controller
+                .select_head_line(relative, location.line, viewport)
+        {
+            self.clear_review_selection();
+            self.toast = Some(format!("{relative}:{}", location.line));
+            return;
+        }
+        self.editor_request = Some((
+            location.path.to_string_lossy().into_owned(),
+            Some(location.line),
+        ));
+    }
+
     fn clear_review_selection(&mut self) {
         self.review_keyboard_anchor = None;
         self.review_selection = None;
@@ -2474,6 +2757,10 @@ impl App {
     }
 
     fn dismiss_remote_message(&mut self) {
+        if self.lsp_message.take().is_some() {
+            self.input_mode = InputMode::Normal;
+            return;
+        }
         self.input_mode = self
             .remote_review
             .as_ref()
@@ -2742,6 +3029,14 @@ impl App {
                 self.input_mode = InputMode::VerdictPrompt;
             }
             InputMode::Message => self.dismiss_remote_message(),
+            InputMode::Hover => {
+                self.hover = None;
+                self.input_mode = InputMode::Normal;
+            }
+            InputMode::References => {
+                self.references = None;
+                self.input_mode = InputMode::Normal;
+            }
             InputMode::Normal => {
                 self.review_keyboard_anchor = None;
                 self.review_selection = None;
@@ -2800,6 +3095,16 @@ impl App {
             }
             InputMode::SavePrompt => {
                 self.save_and_quit(self.current_view_preferences());
+            }
+            InputMode::References => {
+                let chosen = self
+                    .references
+                    .take()
+                    .and_then(|list| list.locations.into_iter().nth(list.selected));
+                self.input_mode = InputMode::Normal;
+                if let Some(location) = chosen {
+                    self.open_location(&location, viewport);
+                }
             }
             _ => {}
         }

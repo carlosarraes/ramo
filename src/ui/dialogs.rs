@@ -38,7 +38,7 @@ pub fn help_text(can_refresh: bool) -> String {
         (", / .", "previous / next file"),
         ("{ / }", "previous / next comment"),
         ("← / →", "scroll code (Shift = faster)"),
-        ("g / G", "top / bottom"),
+        ("gg / G", "top / bottom"),
     ];
     let view: &[(&str, &str)] = &[
         ("1 / 2 / 0", "split / stack / auto"),
@@ -59,6 +59,8 @@ pub fn help_text(can_refresh: bool) -> String {
         ("A", "agent skill setup"),
         ("n / w / m", "numbers / wrap / hunk headers"),
         ("e", "open file in editor"),
+        ("K", "hover (language server)"),
+        ("gd / gr", "go to definition / references"),
     ];
     let review: &[(&str, &str)] = &[
         ("/", "focus file filter"),
@@ -203,6 +205,17 @@ pub enum DialogOverlay<'a> {
         title: &'a str,
         body: &'a str,
     },
+    Hover {
+        theme: &'a AppTheme,
+        text: &'a str,
+        scroll: usize,
+    },
+    References {
+        theme: &'a AppTheme,
+        title: &'a str,
+        entries: &'a [(String, String)],
+        selected: usize,
+    },
 }
 
 impl<'a> DialogOverlay<'a> {
@@ -254,6 +267,28 @@ impl<'a> DialogOverlay<'a> {
     }
     pub fn message(theme: &'a AppTheme, title: &'a str, body: &'a str) -> Self {
         Self::Message { theme, title, body }
+    }
+    /// Language-server hover text, scrolled `scroll` wrapped lines down.
+    pub fn hover(theme: &'a AppTheme, text: &'a str, scroll: usize) -> Self {
+        Self::Hover {
+            theme,
+            text,
+            scroll,
+        }
+    }
+    /// `entries` are `(path:line, snippet)` pairs.
+    pub fn references(
+        theme: &'a AppTheme,
+        title: &'a str,
+        entries: &'a [(String, String)],
+        selected: usize,
+    ) -> Self {
+        Self::References {
+            theme,
+            title,
+            entries,
+            selected,
+        }
     }
 }
 
@@ -401,6 +436,73 @@ impl Widget for DialogOverlay<'_> {
                 title,
                 format!("{body}\n\nEnter/Esc close"),
             ),
+            Self::Hover {
+                theme,
+                text,
+                scroll,
+            } => {
+                let width = area.width.saturating_sub(4).clamp(20, 96);
+                let inner = usize::from(width.saturating_sub(2)).max(1);
+                let wrapped: usize = text
+                    .lines()
+                    .map(|line| UnicodeWidthStr::width(line).div_ceil(inner).max(1))
+                    .sum();
+                let height = (wrapped as u16)
+                    .saturating_add(3)
+                    .min(area.height.saturating_sub(2).max(5));
+                let dialog = centered_rect(width, height, area);
+                let mut lines: Vec<Line<'static>> = text
+                    .lines()
+                    .map(|line| Line::from(line.to_owned()))
+                    .collect();
+                lines.push(Line::from(Span::styled(
+                    "j/k scroll   K/Esc close",
+                    Style::default().fg(theme.muted),
+                )));
+                Clear.render(dialog, buffer);
+                Paragraph::new(lines)
+                    .block(dialog_block(theme, "Hover"))
+                    .wrap(Wrap { trim: false })
+                    .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+                    .render(dialog, buffer);
+            }
+            Self::References {
+                theme,
+                title,
+                entries,
+                selected,
+            } => {
+                let width = area.width.saturating_sub(4).clamp(20, 110);
+                let dialog = centered_rect(
+                    width,
+                    (entries.len() as u16).saturating_add(3).min(24),
+                    area,
+                );
+                let visible = usize::from(dialog.height.saturating_sub(3));
+                let mut lines: Vec<Line<'static>> = entries
+                    .iter()
+                    .enumerate()
+                    .skip(windowed_start(entries.len(), selected, visible))
+                    .take(visible)
+                    .map(|(index, (location, snippet))| {
+                        let marker = if index == selected { "› " } else { "  " };
+                        Line::from(vec![
+                            Span::styled(marker, Style::default().fg(theme.accent)),
+                            Span::styled(location.clone(), Style::default().fg(theme.text)),
+                            Span::raw("  "),
+                            Span::styled(snippet.clone(), Style::default().fg(theme.muted)),
+                        ])
+                    })
+                    .collect();
+                lines.push(Line::from(Span::styled(
+                    "j/k move   Enter open   Esc close",
+                    Style::default().fg(theme.muted),
+                )));
+                Clear.render(dialog, buffer);
+                Paragraph::new(lines)
+                    .block(dialog_block(theme, title))
+                    .render(dialog, buffer);
+            }
         }
     }
 }
@@ -430,7 +532,14 @@ fn render_lines(
     lines: Vec<Line<'static>>,
 ) {
     Clear.render(area, buffer);
-    let block = Block::default()
+    Paragraph::new(lines)
+        .block(dialog_block(theme, title))
+        .wrap(Wrap { trim: false })
+        .render(area, buffer);
+}
+
+fn dialog_block<'a>(theme: &AppTheme, title: &str) -> Block<'a> {
+    Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
             format!(" {title} "),
@@ -440,9 +549,5 @@ fn render_lines(
                 .add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(theme.note_border))
-        .style(Style::default().fg(theme.text).bg(theme.note_background));
-    Paragraph::new(lines)
-        .block(block)
-        .wrap(Wrap { trim: false })
-        .render(area, buffer);
+        .style(Style::default().fg(theme.text).bg(theme.note_background))
 }
