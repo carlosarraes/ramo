@@ -155,7 +155,8 @@ ramo pr 123 --with-comments
 ```
 
 Ramo loads a frozen PR snapshot without checking out the branch or changing
-the working tree. It starts on the Review Map; Enter opens the selected file
+the working tree. Language-server navigation (`K`, `gd`, `gr`) reads the head
+from a separate cache worktree, so it keeps that promise. It starts on the Review Map; Enter opens the selected file
 and `M` returns to the same map position. New inline notes are kept local while you review. Press `q`
 to open the publication confirmation, then choose Comment only, Approve, or
 Request changes. Press `o` before choosing a verdict to edit the generated
@@ -348,7 +349,9 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 | Left/Right | Scroll code horizontally; Shift moves faster |
 | `Space` / `f`, `b` | Page down/up |
 | `d` / `u`, `Ctrl-d` / `Ctrl-u` | Half-page down/up |
-| `g` / `G`, Home/End | Jump to top/bottom |
+| `gg` / `G`, Home/End | Jump to top/bottom. `g` is a prefix: `gg` jumps to the top, and `g` followed by any other key cancels without moving (a single `g` used to jump) |
+| `gd` / `gr` | Go to the definition / list the references of the symbol under the cursor through a language server (see Language servers) |
+| `K` | Hover: the language server's type and documentation for the symbol under the cursor; `j`/`k` scroll, `K` or Escape closes |
 | `[` / `]` | Previous/next hunk |
 | `,` / `.` | Previous/next file |
 | `{` / `}` | Previous/next annotated hunk |
@@ -378,7 +381,15 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 | `Ctrl-z` | Suspend and return terminal ownership on Unix |
 | `q` | Quit; in `ramo pr`, confirm publication and choose a verdict |
 
-Ordinary line movement follows semantic diff rows rather than treating the viewport as the selection. Page and wheel scrolling move the viewport and place the cursor on the selectable row nearest its center. Hunk and file jumps land on their first diff row; `g` and `G` clamp to the first and last diff rows.
+Ordinary line movement follows semantic diff rows rather than treating the viewport as the selection. Page and wheel scrolling move the viewport and place the cursor on the selectable row nearest its center. Hunk and file jumps land on their first diff row; `gg` and `G` clamp to the first and last diff rows.
+
+### Language servers
+
+`K`, `gd`, and `gr` use your own language servers: `pyright-langserver` for Python, `vtsls` for TypeScript and JavaScript (including TSX/JSX), and `rust-analyzer` for Rust. Ramo looks for them on `PATH`, then in mason's `~/.local/share/nvim/mason/bin`; a rustup proxy that reports `Unknown binary 'rust-analyzer'` is skipped. Each server starts on the first query for its language, shows `indexing…` in the footer while it initializes, and is shut down when Ramo exits. Pyright runs with `diagnosticMode = "openFilesOnly"` and `typeCheckingMode = "basic"`, and uses the project's `.venv` interpreter when there is one.
+
+The symbol is the one you last clicked on the cursor row, otherwise the first identifier on the line. Queries ask about the head version: added and context lines map to their new line number, and a removed line is refused (`no definition on a removed line`). A definition or a single reference inside the diff moves the cursor there; anything else opens in `$EDITOR` at that line. `gr` with several results opens a list: `j`/`k` move, Enter opens, Escape closes. A missing server names the language, the binary, and the mason directory that was searched; a server that does not answer within 5 seconds (45 for startup) reports a timeout. None of these block the review.
+
+Local diffs use the working tree. Pull request reviews (`ramo pr` and `ramo map`, GitHub or Bitbucket) never switch your branch: Ramo fetches the head into `refs/ramo/lsp/pr-<n>` (GitHub `pull/<n>/head`; Bitbucket Server `pull-requests/<n>/from`, otherwise the source branch on Bitbucket Cloud, which has no pull request refs) and checks it out as a detached worktree under `~/.cache/ramo/lsp/<repository>/<head sha>`, linking `.venv` and `node_modules` from your checkout when they exist. The worktree is reused across runs; when a pull request's head moves, the previous head's worktree is removed unless another Ramo is using it, and cache worktrees unused for 30 days or orphaned are cleaned up too.
 
 Review progress counts changed lines, not screen rows. It only moves forward while you scroll, jump, filter, or compact files, so returning to earlier code never reduces the percentage. Compacting a test file marks its changed lines as reviewed; pressing Enter or clicking its summary row expands that file without changing the rest.
 
