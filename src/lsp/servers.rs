@@ -142,6 +142,7 @@ impl Language {
             return Vec::new();
         }
         let mut environment = vec![
+            ("CARGO_NET_OFFLINE".into(), "true".into()),
             ("CARGO_BUILD_RUSTC".into(), "rustc".into()),
             ("CARGO_BUILD_RUSTC_WRAPPER".into(), String::new()),
             ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
@@ -520,6 +521,7 @@ mod tests {
         let environment = Language::Rust.environment(&untrusted);
         assert!(environment.contains(&("RUSTUP_TOOLCHAIN".into(), "stable".into())));
         assert!(environment.contains(&("RUSTC_WRAPPER".into(), String::new())));
+        assert!(environment.contains(&("CARGO_NET_OFFLINE".into(), "true".into())));
         assert_eq!(
             Language::TypeScript.settings(&untrusted)["typescript"]["tsserver"]["pluginPaths"],
             json!([])

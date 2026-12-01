@@ -20,7 +20,7 @@ use super::servers::{
 use super::uri::{path_to_uri, uri_to_path};
 use super::worktree::{
     InUseGuard, PullRequestHead, collect_previous_heads, collect_stale, lsp_cache_root,
-    mark_in_use, materialize,
+    mark_in_use, materialize, rust_config_overrides,
 };
 use crate::process::command::SystemCommandExecutor;
 
@@ -384,23 +384,29 @@ impl Worker {
         if !self.servers.contains_key(&language) {
             self.status(format!("{}: starting…", language.binary()));
             let options = self.server_settings(workspace, root);
-            let slot = match self.launcher.launch(language, root, &options) {
-                Ok(mut server) => {
-                    self.status(format!("{}: indexing…", language.binary()));
-                    match server.initialize(self.timeouts.initialize) {
-                        Ok(()) => ServerSlot::Ready(Box::new(server)),
-                        Err(error) => {
-                            server.shutdown(self.timeouts.shutdown);
-                            ServerSlot::Failed(format!(
-                                "{} failed to initialize: {}",
-                                language.binary(),
-                                describe(&error, self.timeouts.initialize)
-                            ))
+            let refusal = if language == Language::Rust && options.untrusted {
+                untrusted_rust_refusal(workspace, &options)
+            } else {
+                None
+            };
+            let slot =
+                match refusal.map_or_else(|| self.launcher.launch(language, root, &options), Err) {
+                    Ok(mut server) => {
+                        self.status(format!("{}: indexing…", language.binary()));
+                        match server.initialize(self.timeouts.initialize) {
+                            Ok(()) => ServerSlot::Ready(Box::new(server)),
+                            Err(error) => {
+                                server.shutdown(self.timeouts.shutdown);
+                                ServerSlot::Failed(format!(
+                                    "{} failed to initialize: {}",
+                                    language.binary(),
+                                    describe(&error, self.timeouts.initialize)
+                                ))
+                            }
                         }
                     }
-                }
-                Err(message) => ServerSlot::Failed(message),
-            };
+                    Err(message) => ServerSlot::Failed(message),
+                };
             self.servers.insert(language, slot);
         }
         match self.servers.get_mut(&language) {
@@ -495,6 +501,30 @@ impl Worker {
 
 /// Resolves symlinks so server-reported paths compare equal to ours. Windows is left alone:
 /// its canonical form is a `\\?\` verbatim path that does not belong in a `file://` URI.
+/// Why rust-analyzer must not start on a pull request head, if it must not. Fails closed: an
+/// unknown toolchain or an unreadable file list is a refusal too.
+fn untrusted_rust_refusal(workspace: &Path, options: &ServerSettings) -> Option<String> {
+    if options.rust_toolchain.is_none() {
+        return Some(
+            "rust-analyzer was not started on this pull request head: your own rustup \
+             toolchain could not be determined, so the head's rust-toolchain file could choose \
+             what runs"
+                .into(),
+        );
+    }
+    match rust_config_overrides(workspace, &mut SystemCommandExecutor) {
+        Ok(files) if files.is_empty() => None,
+        Ok(files) => Some(format!(
+            "rust-analyzer was not started on this pull request head: it contains {}, which can \
+             make cargo run code from the pull request. Check it out yourself to navigate it",
+            files.join(", ")
+        )),
+        Err(error) => Some(format!(
+            "rust-analyzer was not started on this pull request head: {error}"
+        )),
+    }
+}
+
 /// The toolchain rustup picks in the reviewer's checkout, e.g. `stable-x86_64-unknown-linux-gnu`.
 fn active_rust_toolchain(directory: &Path) -> Option<String> {
     let output = std::process::Command::new("rustup")

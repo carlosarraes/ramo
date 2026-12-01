@@ -333,6 +333,36 @@ fn symlink_dir(source: &Path, destination: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_dir(source, destination)
 }
 
+/// Tracked files in a head that let it choose what rust-analyzer's cargo runs: cargo config
+/// (`build.rustc`, wrappers, credential providers, aliases) and rust-analyzer's own config
+/// (`overrideCommand`). Environment pinning cannot cover all of these, so their presence
+/// keeps rust-analyzer from starting on the head.
+pub fn rust_config_overrides(
+    worktree: &Path,
+    executor: &mut dyn CommandExecutor,
+) -> Result<Vec<String>, WorktreeError> {
+    let mut git = Git { executor };
+    let output = git.run(
+        worktree,
+        &[
+            "ls-files",
+            "--",
+            ":(glob)**/.cargo/config",
+            ":(glob)**/.cargo/config.toml",
+            ":(glob)**/rust-analyzer.toml",
+            ":(glob)**/.rust-analyzer.toml",
+        ],
+        GIT_TIMEOUT,
+    );
+    if !output.success {
+        return Err(WorktreeError::Git(format!(
+            "could not list the head's files: {}",
+            output.stderr
+        )));
+    }
+    Ok(output.stdout.lines().map(str::to_owned).collect())
+}
+
 /// Deletes a directory only when it sits strictly inside the cache root.
 fn remove_cache_dir(cache_root: &Path, path: &Path) -> Result<(), WorktreeError> {
     if !path.starts_with(cache_root) || path == cache_root {

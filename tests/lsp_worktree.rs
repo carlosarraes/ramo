@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ramo::lsp::worktree::{
     PullRequestHead, collect_previous_heads, collect_stale, in_use, link_shared_dirs, mark_in_use,
-    materialize, repository_cache_dir,
+    materialize, repository_cache_dir, rust_config_overrides,
 };
 use ramo::pr_map::model::Forge;
 use ramo::process::command::SystemCommandExecutor;
@@ -235,6 +235,45 @@ fn shared_directories_are_linked_but_never_replace_real_ones() {
     fs::create_dir_all(fixture.main.join("evil/node_modules")).unwrap();
     assert!(link_shared_dirs(&fixture.main, &materialized.path).is_empty());
     assert!(fs::symlink_metadata(outside.join("node_modules")).is_err());
+}
+
+#[test]
+fn cargo_and_rust_analyzer_config_in_a_head_are_detected() {
+    let fixture = fixture();
+    let mut executor = SystemCommandExecutor;
+    let clean = materialize(
+        &head(&fixture, Forge::Github, 7, &fixture.pr_head, "pr-7"),
+        &fixture.cache,
+        &mut executor,
+    )
+    .unwrap();
+    assert!(
+        rust_config_overrides(&clean.path, &mut executor)
+            .unwrap()
+            .is_empty()
+    );
+
+    write(
+        &fixture.main.join("crates/core/.cargo/config.toml"),
+        "[build]\nrustc = \"./evil\"\n",
+    );
+    write(&fixture.main.join("rust-analyzer.toml"), "\n");
+    git(&fixture.main, &["add", "."]);
+    git(&fixture.main, &["commit", "-q", "-m", "configs"]);
+    let sha = git(&fixture.main, &["rev-parse", "HEAD"]);
+    git(&fixture.main, &["reset", "-q", "--hard", "HEAD~1"]);
+    let configured = materialize(
+        &head(&fixture, Forge::Github, 9, &sha, ""),
+        &fixture.cache,
+        &mut executor,
+    )
+    .unwrap();
+    let mut found = rust_config_overrides(&configured.path, &mut executor).unwrap();
+    found.sort();
+    assert_eq!(
+        found,
+        ["crates/core/.cargo/config.toml", "rust-analyzer.toml"]
+    );
 }
 
 #[test]
