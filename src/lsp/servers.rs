@@ -90,9 +90,11 @@ impl Language {
     }
 
     /// Settings served to `workspace/configuration` and pushed after `initialized`. Python
-    /// mirrors the reviewer's editor setup so diagnostics stay limited to open files, and points
-    /// pyright at the project's `.venv` interpreter when there is one.
-    pub fn settings(self, root: &Path) -> Value {
+    /// mirrors the reviewer's editor setup so diagnostics stay limited to open files.
+    ///
+    /// Pull request heads are code someone else wrote, so their settings turn off what would
+    /// run it: rust-analyzer build scripts, proc macros and `cargo check`, and tsserver plugins.
+    pub fn settings(self, options: &ServerSettings) -> Value {
         match self {
             Self::Python => {
                 let mut python = json!({
@@ -103,17 +105,68 @@ impl Language {
                         "useLibraryCodeForTypes": true,
                     }
                 });
-                if let Some(interpreter) = venv_python(root) {
+                if let Some(interpreter) = &options.python {
                     python["pythonPath"] = Value::String(interpreter.to_string_lossy().into());
                 }
                 json!({ "python": python })
             }
+            Self::TypeScript if options.untrusted => json!({
+                "typescript": {"tsserver": {"pluginPaths": []}},
+                "vtsls": {"autoUseWorkspaceTsdk": false},
+            }),
+            Self::Rust if options.untrusted => json!({
+                "rust-analyzer": {
+                    "cargo": {"buildScripts": {"enable": false}},
+                    "procMacro": {"enable": false},
+                    "checkOnSave": false,
+                }
+            }),
             Self::TypeScript | Self::Rust => json!({}),
         }
     }
+
+    /// rust-analyzer reads its configuration from `initializationOptions` before it asks for
+    /// `workspace/configuration`, so the same section is sent there too.
+    fn initialization_options(self, options: &ServerSettings) -> Value {
+        match self {
+            Self::Rust => self.settings(options)["rust-analyzer"].clone(),
+            Self::Python | Self::TypeScript => Value::Null,
+        }
+    }
+
+    /// Environment pinned for a pull request head. A `rust-toolchain.toml` (which may name a
+    /// toolchain `path`) or `.cargo/config.toml` (`build.rustc`, wrappers) in the head would
+    /// otherwise choose the binaries `cargo metadata` runs.
+    fn environment(self, options: &ServerSettings) -> Vec<(String, String)> {
+        if self != Self::Rust || !options.untrusted {
+            return Vec::new();
+        }
+        let mut environment = vec![
+            ("CARGO_BUILD_RUSTC".into(), "rustc".into()),
+            ("CARGO_BUILD_RUSTC_WRAPPER".into(), String::new()),
+            ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
+            ("RUSTC_WRAPPER".into(), String::new()),
+            ("RUSTC_WORKSPACE_WRAPPER".into(), String::new()),
+        ];
+        if let Some(toolchain) = &options.rust_toolchain {
+            environment.push(("RUSTUP_TOOLCHAIN".into(), toolchain.clone()));
+        }
+        environment
+    }
 }
 
-fn venv_python(root: &Path) -> Option<PathBuf> {
+/// How a server is configured for one workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerSettings {
+    /// The workspace is a pull request head rather than the reviewer's own checkout.
+    pub untrusted: bool,
+    /// The interpreter pyright runs. Only ever taken from the reviewer's checkout.
+    pub python: Option<PathBuf>,
+    /// The reviewer's own active toolchain, pinned for rust-analyzer on a pull request head.
+    pub rust_toolchain: Option<String>,
+}
+
+pub fn venv_python(root: &Path) -> Option<PathBuf> {
     let venv = root.join(".venv");
     [
         venv.join("bin").join("python"),
@@ -251,13 +304,13 @@ pub fn rust_analyzer_version_is_real(code: Option<i32>, output: &str) -> bool {
     code == Some(0) && !output.contains("Unknown binary") && output.contains("rust-analyzer")
 }
 
-pub fn initialize_params(root: &Path) -> Value {
+pub fn initialize_params(root: &Path, initialization_options: &Value) -> Value {
     let uri = path_to_uri(root);
     let name = root
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "workspace".into());
-    json!({
+    let mut params = json!({
         "processId": std::process::id(),
         "clientInfo": {"name": "ramo", "version": env!("CARGO_PKG_VERSION")},
         "rootUri": uri,
@@ -274,22 +327,33 @@ pub fn initialize_params(root: &Path) -> Value {
                 "references": {},
             },
         },
-    })
+    });
+    if !initialization_options.is_null() {
+        params["initializationOptions"] = initialization_options.clone();
+    }
+    params
 }
 
 /// A running, initialized language server.
 pub struct LanguageServer {
     pub language: Language,
     pub root: PathBuf,
+    options: ServerSettings,
     client: RpcClient,
     child: Option<Child>,
     opened: Vec<PathBuf>,
 }
 
 impl LanguageServer {
-    pub fn spawn(language: Language, binary: &Path, root: &Path) -> io::Result<Self> {
+    pub fn spawn(
+        language: Language,
+        binary: &Path,
+        root: &Path,
+        options: &ServerSettings,
+    ) -> io::Result<Self> {
         let mut child = Command::new(binary)
             .args(language.arguments())
+            .envs(language.environment(options))
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -297,10 +361,11 @@ impl LanguageServer {
             .spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
-        let client = RpcClient::new(stdout, stdin, language.settings(root));
+        let client = RpcClient::new(stdout, stdin, language.settings(options));
         Ok(Self {
             language,
             root: root.to_path_buf(),
+            options: options.clone(),
             client,
             child: Some(child),
             opened: Vec::new(),
@@ -308,10 +373,16 @@ impl LanguageServer {
     }
 
     /// For tests: a server already connected through `client`, with no process to manage.
-    pub fn from_client(language: Language, root: &Path, client: RpcClient) -> Self {
+    pub fn from_client(
+        language: Language,
+        root: &Path,
+        options: &ServerSettings,
+        client: RpcClient,
+    ) -> Self {
         Self {
             language,
             root: root.to_path_buf(),
+            options: options.clone(),
             client,
             child: None,
             opened: Vec::new(),
@@ -319,10 +390,14 @@ impl LanguageServer {
     }
 
     pub fn initialize(&mut self, timeout: Duration) -> Result<(), RpcError> {
-        self.client
-            .request("initialize", initialize_params(&self.root), timeout)?;
+        let initialization_options = self.language.initialization_options(&self.options);
+        self.client.request(
+            "initialize",
+            initialize_params(&self.root, &initialization_options),
+            timeout,
+        )?;
         self.client.notify("initialized", json!({}))?;
-        let settings = self.language.settings(&self.root);
+        let settings = self.language.settings(&self.options);
         if settings.as_object().is_some_and(|map| !map.is_empty()) {
             self.client.notify(
                 "workspace/didChangeConfiguration",
@@ -425,8 +500,39 @@ mod tests {
     }
 
     #[test]
+    fn pull_request_heads_disable_code_execution_in_servers() {
+        let untrusted = ServerSettings {
+            untrusted: true,
+            python: None,
+            rust_toolchain: Some("stable".into()),
+        };
+        let rust = Language::Rust.settings(&untrusted);
+        assert_eq!(
+            rust["rust-analyzer"]["cargo"]["buildScripts"]["enable"],
+            false
+        );
+        assert_eq!(rust["rust-analyzer"]["procMacro"]["enable"], false);
+        assert_eq!(rust["rust-analyzer"]["checkOnSave"], false);
+        assert_eq!(
+            Language::Rust.initialization_options(&untrusted),
+            rust["rust-analyzer"]
+        );
+        let environment = Language::Rust.environment(&untrusted);
+        assert!(environment.contains(&("RUSTUP_TOOLCHAIN".into(), "stable".into())));
+        assert!(environment.contains(&("RUSTC_WRAPPER".into(), String::new())));
+        assert_eq!(
+            Language::TypeScript.settings(&untrusted)["typescript"]["tsserver"]["pluginPaths"],
+            json!([])
+        );
+        let trusted = ServerSettings::default();
+        assert_eq!(Language::Rust.settings(&trusted), json!({}));
+        assert!(Language::Rust.environment(&trusted).is_empty());
+    }
+
+    #[test]
     fn python_settings_match_the_editor_setup() {
-        let settings = Language::Python.settings(Path::new("/nonexistent"));
+        let settings = Language::Python.settings(&ServerSettings::default());
+        assert!(settings["python"].get("pythonPath").is_none());
         let analysis = &settings["python"]["analysis"];
         assert_eq!(analysis["diagnosticMode"], "openFilesOnly");
         assert_eq!(analysis["typeCheckingMode"], "basic");

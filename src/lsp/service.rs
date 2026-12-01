@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use super::position::{HeadCursor, lsp_position};
 use super::rpc::{RpcError, ServerEvent};
 use super::servers::{
-    Language, LanguageServer, discover_server, mason_bin_dir, project_root, server_is_usable,
+    Language, LanguageServer, ServerSettings, discover_server, mason_bin_dir, project_root,
+    server_is_usable, venv_python,
 };
 use super::uri::{path_to_uri, uri_to_path};
 use super::worktree::{
@@ -122,14 +123,24 @@ pub enum LspEvent {
 
 /// Starts the process for a language. Tests substitute servers that talk over in-memory pipes.
 pub trait ServerLauncher: Send {
-    fn launch(&mut self, language: Language, root: &Path) -> Result<LanguageServer, String>;
+    fn launch(
+        &mut self,
+        language: Language,
+        root: &Path,
+        options: &ServerSettings,
+    ) -> Result<LanguageServer, String>;
 }
 
 /// Finds the server on `PATH` or in mason's bin directory and spawns it.
 pub struct SystemLauncher;
 
 impl ServerLauncher for SystemLauncher {
-    fn launch(&mut self, language: Language, root: &Path) -> Result<LanguageServer, String> {
+    fn launch(
+        &mut self,
+        language: Language,
+        root: &Path,
+        options: &ServerSettings,
+    ) -> Result<LanguageServer, String> {
         let path = std::env::var_os("PATH");
         let mason = mason_bin_dir();
         let mut executor = SystemCommandExecutor;
@@ -137,7 +148,7 @@ impl ServerLauncher for SystemLauncher {
             server_is_usable(language, path, &mut executor)
         })
         .map_err(|missing| missing.to_string())?;
-        LanguageServer::spawn(language, &binary, root)
+        LanguageServer::spawn(language, &binary, root, options)
             .map_err(|error| format!("could not start {}: {error}", binary.display()))
     }
 }
@@ -342,10 +353,38 @@ impl Worker {
         Ok(canonical(&materialized.path))
     }
 
-    fn server(&mut self, language: Language, root: &Path) -> Result<&mut LanguageServer, String> {
+    /// Settings for a server rooted at `root` inside `workspace`. On a pull request head the
+    /// Python interpreter comes from the same directory of the reviewer's own checkout, never
+    /// from the head, because pyright executes it.
+    fn server_settings(&self, workspace: &Path, root: &Path) -> ServerSettings {
+        match &self.workspace {
+            LspWorkspace::Local { .. } => ServerSettings {
+                untrusted: false,
+                python: venv_python(root).or_else(|| venv_python(workspace)),
+                rust_toolchain: None,
+            },
+            LspWorkspace::PullRequest(head) => {
+                let relative = root.strip_prefix(workspace).unwrap_or(Path::new(""));
+                ServerSettings {
+                    untrusted: true,
+                    python: venv_python(&head.repo_dir.join(relative))
+                        .or_else(|| venv_python(&head.repo_dir)),
+                    rust_toolchain: active_rust_toolchain(&head.repo_dir),
+                }
+            }
+        }
+    }
+
+    fn server(
+        &mut self,
+        language: Language,
+        workspace: &Path,
+        root: &Path,
+    ) -> Result<&mut LanguageServer, String> {
         if !self.servers.contains_key(&language) {
             self.status(format!("{}: starting…", language.binary()));
-            let slot = match self.launcher.launch(language, root) {
+            let options = self.server_settings(workspace, root);
+            let slot = match self.launcher.launch(language, root, &options) {
                 Ok(mut server) => {
                     self.status(format!("{}: indexing…", language.binary()));
                     match server.initialize(self.timeouts.initialize) {
@@ -389,7 +428,7 @@ impl Worker {
             .map_err(|error| format!("Cannot read {}: {error}", file.display()))?;
         let root = project_root(language, &workspace, &file);
         let request_timeout = self.timeouts.request;
-        let server = self.server(language, &root)?;
+        let server = self.server(language, &workspace, &root)?;
         server
             .ensure_open(&file, &text)
             .map_err(|error| format!("{}: {error}", language.binary()))?;
@@ -456,6 +495,20 @@ impl Worker {
 
 /// Resolves symlinks so server-reported paths compare equal to ours. Windows is left alone:
 /// its canonical form is a `\\?\` verbatim path that does not belong in a `file://` URI.
+/// The toolchain rustup picks in the reviewer's checkout, e.g. `stable-x86_64-unknown-linux-gnu`.
+fn active_rust_toolchain(directory: &Path) -> Option<String> {
+    let output = std::process::Command::new("rustup")
+        .args(["show", "active-toolchain"])
+        .current_dir(directory)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let name = text.split_whitespace().next()?.to_owned();
+    (output.status.success() && !name.is_empty()).then_some(name)
+}
+
 fn canonical(path: &Path) -> PathBuf {
     if cfg!(windows) {
         return path.to_path_buf();

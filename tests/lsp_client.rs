@@ -14,7 +14,7 @@ use ramo::diff::model::{
     DiffFile, DiffLine, FileChangeKind, FileStats, Hunk, LineType, SourceSpec,
 };
 use ramo::lsp::rpc::{RpcClient, RpcError};
-use ramo::lsp::servers::{Language, LanguageServer, discover_server};
+use ramo::lsp::servers::{Language, LanguageServer, ServerSettings, discover_server};
 use ramo::lsp::service::{LspTimeouts, ServerLauncher};
 use ramo::lsp::uri::path_to_uri;
 use ramo::lsp::{HeadCursor, LspEvent, LspQuery, LspService, LspWorkspace};
@@ -95,7 +95,7 @@ fn spawn_fake(handler: Handler) -> (RpcClient, FakeServer) {
     let client = RpcClient::new(
         client_reader,
         client_writer,
-        Language::Python.settings(Path::new("/nonexistent")),
+        Language::Python.settings(&ServerSettings::default()),
     );
     (client, FakeServer { log, thread })
 }
@@ -205,7 +205,12 @@ fn requests_are_framed_and_matched_to_their_own_reply() {
 #[test]
 fn an_initialize_that_never_answers_times_out() {
     let (client, server) = spawn_fake(Box::new(|_| Vec::new()));
-    let mut language_server = LanguageServer::from_client(Language::Rust, Path::new("/w"), client);
+    let mut language_server = LanguageServer::from_client(
+        Language::Rust,
+        Path::new("/w"),
+        &ServerSettings::default(),
+        client,
+    );
     let started = Instant::now();
     assert_eq!(
         language_server.initialize(Duration::from_millis(200)),
@@ -255,8 +260,12 @@ fn a_slow_request_times_out_and_the_late_reply_is_ignored() {
 #[test]
 fn shutdown_sends_shutdown_then_exit() {
     let (client, server) = spawn_fake(cooperative(PathBuf::from("/w")));
-    let mut language_server =
-        LanguageServer::from_client(Language::Python, Path::new("/w"), client);
+    let mut language_server = LanguageServer::from_client(
+        Language::Python,
+        Path::new("/w"),
+        &ServerSettings::default(),
+        client,
+    );
     language_server.initialize(Duration::from_secs(5)).unwrap();
     language_server.shutdown(Duration::from_secs(2));
     server.thread.join().unwrap();
@@ -301,7 +310,12 @@ struct FakeLauncher {
 }
 
 impl ServerLauncher for FakeLauncher {
-    fn launch(&mut self, language: Language, root: &Path) -> Result<LanguageServer, String> {
+    fn launch(
+        &mut self,
+        language: Language,
+        root: &Path,
+        options: &ServerSettings,
+    ) -> Result<LanguageServer, String> {
         self.launches.lock().unwrap().push(language);
         if language == Language::Rust {
             return Err(
@@ -311,7 +325,7 @@ impl ServerLauncher for FakeLauncher {
         }
         let (client, server) = spawn_fake(cooperative(self.root.clone()));
         self.servers.lock().unwrap().push(server);
-        Ok(LanguageServer::from_client(language, root, client))
+        Ok(LanguageServer::from_client(language, root, options, client))
     }
 }
 

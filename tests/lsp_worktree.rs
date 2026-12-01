@@ -227,6 +227,14 @@ fn shared_directories_are_linked_but_never_replace_real_ones() {
     assert_eq!(fs::read_to_string(venv.join("marker")).unwrap(), "mine");
     // Linking never created anything inside the main checkout.
     assert!(!fixture.main.join(".venv/.venv").exists());
+
+    // A directory the head replaced with a symlink is not followed out of the worktree.
+    let outside = fixture.main.parent().unwrap().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, materialized.path.join("evil")).unwrap();
+    fs::create_dir_all(fixture.main.join("evil/node_modules")).unwrap();
+    assert!(link_shared_dirs(&fixture.main, &materialized.path).is_empty());
+    assert!(fs::symlink_metadata(outside.join("node_modules")).is_err());
 }
 
 #[test]

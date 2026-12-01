@@ -297,7 +297,9 @@ pub fn link_shared_dirs(main: &Path, worktree: &Path) -> Vec<PathBuf> {
             let relative = parent.join(name);
             let source = main.join(&relative);
             let destination = worktree.join(&relative);
-            if !source.is_dir() || !worktree.join(&parent).is_dir() {
+            // The head controls the worktree's contents: a committed symlink in place of a
+            // parent directory must not lead the link outside the worktree.
+            if !source.is_dir() || !is_real_dir_inside(worktree, &worktree.join(&parent)) {
                 continue;
             }
             if fs::symlink_metadata(&destination).is_ok() {
@@ -309,6 +311,16 @@ pub fn link_shared_dirs(main: &Path, worktree: &Path) -> Vec<PathBuf> {
         }
     }
     linked
+}
+
+fn is_real_dir_inside(root: &Path, directory: &Path) -> bool {
+    let is_real_dir =
+        fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.file_type().is_dir());
+    let inside = match (root.canonicalize(), directory.canonicalize()) {
+        (Ok(root), Ok(directory)) => directory.starts_with(root),
+        _ => false,
+    };
+    is_real_dir && inside
 }
 
 #[cfg(unix)]
