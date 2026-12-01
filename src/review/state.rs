@@ -6,6 +6,7 @@ use crate::annotations::model::Annotation;
 use crate::core::input::LayoutMode;
 use crate::diff::model::DiffFile;
 use crate::input::sanitize_terminal_text;
+use crate::lsp::position::{CursorRefusal, HeadCursor, head_line};
 use crate::notes::{
     AskDraft, AskNote, AskNoteState, ClearedSessionNotes, HumanNote, HumanNoteDraft, LineRange,
     LiveNote, LiveNoteInput, NoteAnchorSide, NoteConfidence, NoteSource, NoteTarget, ReviewNote,
@@ -26,7 +27,7 @@ use super::github_threads::{GithubThreadPlacement, place_github_threads};
 use super::navigation::{signed_offset, wrapping_index};
 use super::progress::ReviewProgress;
 use super::row::{
-    EffectiveLayout, NotePlanOptions, ReviewRow, ReviewRowKey, ReviewRowKind, RowPlan,
+    CellKind, EffectiveLayout, NotePlanOptions, ReviewRow, ReviewRowKey, ReviewRowKind, RowPlan,
     build_row_plan_with_notes, compacted_file_plan, github_trailer_plan,
 };
 use super::selection::{SelectionPoint, SelectionRow, project_selection};
@@ -341,6 +342,7 @@ pub struct ReviewController {
     selected_file_id: Option<String>,
     selected_hunk_index: Option<usize>,
     selected_row_key: Option<ReviewRowKey>,
+    last_click: Option<(ReviewRowKey, usize)>,
     focused_side: ReviewSide,
     scroll_top: usize,
     horizontal_offset: usize,
@@ -403,6 +405,7 @@ impl ReviewController {
             selected_file_id,
             selected_hunk_index: Some(0),
             selected_row_key: None,
+            last_click: None,
             focused_side: ReviewSide::Left,
             scroll_top: 0,
             horizontal_offset: 0,
@@ -1411,6 +1414,155 @@ impl ReviewController {
             }
             ReviewRow::HunkHeader { .. } | ReviewRow::Placeholder { .. } => None,
         }
+    }
+
+    /// Remembers where the reviewer clicked code, so a language-server query on that row can
+    /// use the clicked character. The cell is stored relative to the head text, keyed by the
+    /// row, so re-layout or resizing cannot point it at another row.
+    pub fn note_click(&mut self, point: SelectionPoint, viewport: Viewport) {
+        self.ensure_geometry(viewport);
+        self.last_click = self.geometry.as_ref().and_then(|geometry| {
+            let bound = geometry.rows.get(point.row)?;
+            let RowOwner::File { file_index } = bound.owner else {
+                return None;
+            };
+            let plan = &self.planned_files.get(file_index)?.plan;
+            let row = plan.rows.get(bound.row_index)?;
+            let cell = self
+                .head_text_cells(row, plan.line_number_digits, viewport)
+                .into_iter()
+                .find(|(start, end)| point.cell >= *start && point.cell < *end)
+                .map(|(start, _)| point.cell - start)?;
+            Some((bound.key.clone(), cell))
+        });
+    }
+
+    /// Cell ranges that show head-version code on `row`: the stack text, the right split
+    /// column, and the left one too when it shows context.
+    fn head_text_cells(
+        &self,
+        row: &ReviewRow,
+        line_number_digits: usize,
+        viewport: Viewport,
+    ) -> Vec<(usize, usize)> {
+        let content_width = self.content_width(viewport);
+        match row {
+            ReviewRow::Stack { .. } => {
+                let columns =
+                    stack_columns(content_width, line_number_digits, self.options.line_numbers);
+                vec![(columns.text_cell, usize::MAX)]
+            }
+            ReviewRow::Split { left, right, .. } => {
+                let columns =
+                    split_columns(content_width, line_number_digits, self.options.line_numbers);
+                let mut cells = Vec::new();
+                if right.new_line.is_some() {
+                    cells.push((columns.right_text_cell, usize::MAX));
+                }
+                if left.kind == CellKind::Context {
+                    cells.push((columns.left_text_cell, columns.divider_cell));
+                }
+                cells
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The head-version line under the cursor, for language-server queries. A row of only
+    /// removed code is refused; so is the removed half of a split pair when the left side has
+    /// focus. The column comes from the last click when it was on this row.
+    pub fn head_cursor(&mut self, viewport: Viewport) -> Result<HeadCursor, CursorRefusal> {
+        self.ensure_geometry(viewport);
+        let key = self
+            .selected_row_key
+            .as_ref()
+            .ok_or(CursorRefusal::NoCodeLine)?;
+        let bound = self
+            .geometry
+            .as_ref()
+            .and_then(|geometry| geometry.row_by_key(key))
+            .ok_or(CursorRefusal::NoCodeLine)?;
+        let RowOwner::File { file_index } = bound.owner else {
+            return Err(CursorRefusal::NoCodeLine);
+        };
+        let row = &self.planned_files[file_index].plan.rows[bound.row_index];
+        let (old_line, new_line) = match row {
+            ReviewRow::Stack { .. } | ReviewRow::Split { .. } => {
+                row.cursor_lines(self.focused_side == ReviewSide::Right)
+            }
+            _ => return Err(CursorRefusal::NoCodeLine),
+        };
+        let line = head_line(old_line, new_line)?;
+        let row_text = match row {
+            ReviewRow::Stack { cell, .. } => cell.text(),
+            ReviewRow::Split { right, .. } if right.new_line == Some(line) => right.text(),
+            ReviewRow::Split { left, .. } => left.text(),
+            _ => String::new(),
+        };
+        let file = self
+            .files
+            .iter()
+            .find(|file| file.id == key.file_id)
+            .ok_or(CursorRefusal::NoCodeLine)?;
+        // The diff keeps raw text; rows expanded from file context only have display text.
+        let content = file
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .find(|candidate| candidate.new_lineno == Some(line))
+            .map_or(row_text, |candidate| candidate.content.clone());
+        let click_cell = self
+            .last_click
+            .as_ref()
+            .filter(|(clicked, _)| clicked == key)
+            .map(|(_, cell)| *cell);
+        Ok(HeadCursor {
+            path: file.path.clone(),
+            line,
+            content,
+            click_cell,
+        })
+    }
+
+    /// Moves the cursor to head line `line` of `path` when that line is a row of the current
+    /// diff. Returns false when the file is not in the diff, is filtered out or compacted, or the
+    /// line sits outside its hunks.
+    pub fn select_head_line(&mut self, path: &str, line: u32, viewport: Viewport) -> bool {
+        self.ensure_geometry(viewport);
+        let Some(file_id) = self
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.id.clone())
+        else {
+            return false;
+        };
+        let target = self.selectable_indices().find(|index| {
+            self.geometry
+                .as_ref()
+                .and_then(|geometry| geometry.rows.get(*index))
+                .filter(|bound| bound.key.file_id == file_id)
+                .and_then(|bound| {
+                    row_for_bound(&self.planned_files, self.trailer_plan.as_ref(), bound)
+                })
+                .is_some_and(|row| row.cursor_lines(true).1 == Some(line))
+        });
+        let Some(index) = target else {
+            return false;
+        };
+        self.set_cursor_index(index);
+        let has_right = self
+            .selected_row_key
+            .as_ref()
+            .and_then(|key| self.geometry.as_ref()?.row_by_key(key))
+            .and_then(|bound| row_for_bound(&self.planned_files, self.trailer_plan.as_ref(), bound))
+            .is_some_and(|row| row.available_sides().1);
+        if has_right {
+            self.focused_side = ReviewSide::Right;
+        }
+        self.ensure_cursor_visible(viewport);
+        self.refresh_snapshot();
+        true
     }
 
     pub fn selection_text(
