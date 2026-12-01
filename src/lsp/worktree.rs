@@ -84,6 +84,10 @@ struct Git<'a> {
     executor: &'a mut dyn CommandExecutor,
 }
 
+const GIT_STDOUT_LIMIT: usize = 1024 * 1024;
+/// Room for listing every tracked file of a large repository.
+const FILE_LIST_LIMIT: usize = 64 * 1024 * 1024;
+
 struct GitOutput {
     success: bool,
     stdout: String,
@@ -92,30 +96,52 @@ struct GitOutput {
 
 impl Git<'_> {
     fn run(&mut self, directory: &Path, arguments: &[&str], timeout: Duration) -> GitOutput {
+        self.run_limited(directory, arguments, timeout, GIT_STDOUT_LIMIT)
+    }
+
+    fn run_limited(
+        &mut self,
+        directory: &Path,
+        arguments: &[&str],
+        timeout: Duration,
+        stdout_limit: usize,
+    ) -> GitOutput {
         let mut argv = vec![
             OsString::from("git"),
             OsString::from("-C"),
             directory.as_os_str().to_owned(),
         ];
         argv.extend(arguments.iter().map(OsString::from));
-        self.run_argv(argv, timeout)
+        self.run_argv_limited(argv, timeout, stdout_limit)
     }
 
     fn run_argv(&mut self, argv: Vec<OsString>, timeout: Duration) -> GitOutput {
+        self.run_argv_limited(argv, timeout, GIT_STDOUT_LIMIT)
+    }
+
+    /// Truncated output counts as a failure: a partial answer is never read as a whole one.
+    fn run_argv_limited(
+        &mut self,
+        argv: Vec<OsString>,
+        timeout: Duration,
+        stdout_limit: usize,
+    ) -> GitOutput {
         let result = self.executor.execute(CommandRequest {
             argv,
             // A fetch must fail rather than wait for credentials the TUI cannot collect.
             env: vec![("GIT_TERMINAL_PROMPT".into(), "0".into())],
             stdin: None,
             inherit_stdio: false,
-            limits: Some(CaptureLimits::new(1024 * 1024, 64 * 1024, timeout)),
+            limits: Some(CaptureLimits::new(stdout_limit, 64 * 1024, timeout)),
         });
         match result {
             Ok(result) => GitOutput {
-                success: result.code == Some(0) && !result.timed_out,
+                success: result.code == Some(0) && !result.timed_out && !result.stdout_truncated,
                 stdout: String::from_utf8_lossy(&result.stdout).trim().to_owned(),
                 stderr: if result.timed_out {
                     "timed out".into()
+                } else if result.stdout_truncated {
+                    "output too large".into()
                 } else {
                     String::from_utf8_lossy(&result.stderr).trim().to_owned()
                 },
@@ -342,25 +368,36 @@ const RUST_ANALYZER_CONFIG_NAMES: &[&str] = &[
     ".rust-project.json",
 ];
 
-/// Whether one tracked entry lets a head choose what rust-analyzer or its cargo runs. Names
-/// compare case-insensitively, since case-insensitive filesystems load `.Cargo/Config.toml` too.
-/// A symlink named `.cargo` or like a config file is refused as well, because it would make a
+/// An ASCII view of a path component for comparing against config names, as a
+/// case-insensitive filesystem would see it. Letters fold to lowercase, including non-ASCII
+/// characters whose case mapping is ASCII (`ſ` is `s`, the Kelvin sign is `k`), and the
+/// trailing dots and spaces Windows ignores are dropped.
+pub fn fold_component(component: &str) -> String {
+    let folded: String = component
+        .chars()
+        .map(|character| {
+            if character.is_ascii() {
+                return character.to_ascii_lowercase();
+            }
+            character
+                .to_lowercase()
+                .chain(character.to_uppercase())
+                .find(char::is_ascii)
+                .map_or(character, |ascii| ascii.to_ascii_lowercase())
+        })
+        .collect();
+    folded.trim_end_matches(['.', ' ']).to_owned()
+}
+
+/// Whether one tracked entry lets a head choose what rust-analyzer or its cargo runs. Any
+/// symlink is refused: where it resolves cannot be judged from its name, and it could make a
 /// config appear under a path the name check never sees.
 pub fn is_rust_config_override(mode: &str, path: &str) -> bool {
-    let lower = path.to_lowercase();
-    let parts: Vec<&str> = lower.split('/').collect();
-    let name = parts.last().copied().unwrap_or_default();
-    let is_config_name = |part: &str| {
-        RUST_ANALYZER_CONFIG_NAMES.contains(&part) || part == "config" || part == "config.toml"
-    };
-    let symlink = mode == "120000";
-    if symlink
-        && parts
-            .iter()
-            .any(|part| *part == ".cargo" || is_config_name(part))
-    {
+    if mode == "120000" {
         return true;
     }
+    let parts: Vec<String> = path.split('/').map(fold_component).collect();
+    let name = parts.last().map(String::as_str).unwrap_or_default();
     let in_cargo_dir = parts.len() >= 2 && parts[parts.len() - 2] == ".cargo";
     (in_cargo_dir && (name == "config" || name == "config.toml"))
         || RUST_ANALYZER_CONFIG_NAMES.contains(&name)
@@ -375,7 +412,12 @@ pub fn rust_config_overrides(
     executor: &mut dyn CommandExecutor,
 ) -> Result<Vec<String>, WorktreeError> {
     let mut git = Git { executor };
-    let output = git.run(worktree, &["ls-files", "-s", "-z"], GIT_TIMEOUT);
+    let output = git.run_limited(
+        worktree,
+        &["ls-files", "-s", "-z"],
+        GIT_TIMEOUT,
+        FILE_LIST_LIMIT,
+    );
     if !output.success {
         return Err(WorktreeError::Git(format!(
             "could not list the head's files: {}",
@@ -634,27 +676,21 @@ mod tests {
     }
 
     #[test]
-    fn rust_config_detection_covers_case_symlinks_and_project_files() {
+    fn rust_config_detection_covers_case_unicode_symlinks_and_project_files() {
         let file = "100644";
-        let link = "120000";
         for path in [
             ".cargo/config",
             "crates/a/.cargo/config.toml",
             ".Cargo/Config.TOML",
+            ".cargo./config.toml ",
             "rust-analyzer.toml",
             "x/.rust-analyzer.toml",
             "rust-project.json",
             "Rust-Project.JSON",
+            "ru\u{17f}t-project.json",
+            ".cargo/config.toml\u{2e}",
         ] {
             assert!(is_rust_config_override(file, path), "{path}");
-        }
-        for path in [
-            ".cargo",
-            "sub/.CARGO",
-            "nested/config.toml",
-            "rust-analyzer.toml",
-        ] {
-            assert!(is_rust_config_override(link, path), "{path}");
         }
         for path in [
             "Cargo.toml",
@@ -664,7 +700,8 @@ mod tests {
         ] {
             assert!(!is_rust_config_override(file, path), "{path}");
         }
-        assert!(!is_rust_config_override(link, "docs/latest"));
+        assert!(is_rust_config_override("120000", "docs/latest"));
+        assert_eq!(fold_component("\u{212a}ey"), "key");
     }
 
     #[test]
