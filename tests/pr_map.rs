@@ -443,7 +443,19 @@ fn model_runner_sends_the_prompt_on_stdin_through_cs_and_cx() {
     let mut codex = CliModelRunner::new(Provider::Codex, Recording::default());
     codex.complete("the prompt").unwrap();
     let (argv, stdin) = only_request(claude);
-    assert_eq!(argv, ["cs", "run", "-p", "--output-format", "text"]);
+    assert_eq!(
+        argv,
+        [
+            "cs",
+            "run",
+            "-p",
+            "--output-format",
+            "text",
+            "--tools",
+            "",
+            "--strict-mcp-config"
+        ]
+    );
     assert_eq!(stdin, b"the prompt");
     let (argv, stdin) = only_request(codex);
     assert_eq!(&argv[..4], ["cx", "run", "--", "exec"]);

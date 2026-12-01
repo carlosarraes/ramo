@@ -37,7 +37,18 @@ impl<E> CliModelRunner<E> {
 
 pub fn model_argv(provider: Provider) -> Vec<&'static str> {
     match provider {
-        Provider::Claude => vec!["cs", "run", "-p", "--output-format", "text"],
+        // The PR title, body and diff are untrusted, so Claude gets no built-in tools and no MCP
+        // servers: the task is text in, JSON out.
+        Provider::Claude => vec![
+            "cs",
+            "run",
+            "-p",
+            "--output-format",
+            "text",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ],
         Provider::Codex => vec![
             "cx",
             "run",
