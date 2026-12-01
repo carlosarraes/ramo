@@ -97,10 +97,16 @@ impl MapCache {
 }
 
 fn stem(repository: &str, number: u64, head_sha: &str) -> String {
-    format!("{}-{number}-{}", sanitize(repository), sanitize(head_sha))
+    format!(
+        "{}-{number}-{}",
+        sanitize_component(repository),
+        sanitize_component(head_sha)
+    )
 }
 
-fn sanitize(value: &str) -> String {
+/// Makes `value` safe as one path component: anything but ASCII alphanumerics, `.`, `-` and `_`
+/// becomes `_`, and leading dots are dropped.
+pub fn sanitize_component(value: &str) -> String {
     value
         .chars()
         .map(|character| {

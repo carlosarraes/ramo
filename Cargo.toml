@@ -45,6 +45,7 @@ shell-words = "1"
 unicode-width = "0.2"
 notify = "8"
 globset = "0.4"
+lsp-types = "0.97"
 margem = { git = "https://github.com/carlosarraes/margem", rev = "47c100e4be071e5773de91b0226c86defde60c69", version = "0.0.2" }
 
 [target.'cfg(unix)'.dependencies]
