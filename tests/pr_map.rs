@@ -105,7 +105,7 @@ impl FakeForge {
             "bt pr view 7 -o json",
             r#"{"pull_request":{"title":"Add B","description":"Adds struct B","source":{"commit":{"hash":"abcdef123456"},"branch":{"name":"feature"}},"destination":{"branch":{"name":"main"}}}}"#,
         );
-        forge.respond("bt pr diff 7 --no-color", DIFF);
+        forge.respond("bt pr diff 7 --no-color --include-tests", DIFF);
         forge
     }
 
@@ -311,6 +311,20 @@ fn bitbucket_pull_requests_load_through_bt() {
     assert_eq!(prepared.map.base_ref, "main");
     assert!(model.prompts[0].contains("Adds struct B"));
     assert_eq!(status, ["mapping Bitbucket PR #7 with claude..."]);
+    // `bt pr diff` leaves test files out unless asked, which would leave no tests chapter.
+    assert!(
+        forge
+            .calls
+            .contains(&"bt pr diff 7 --no-color --include-tests".to_owned())
+    );
+    assert!(model.prompts[0].contains("tests/model_test.rs"));
+    assert!(
+        prepared
+            .map
+            .chapters
+            .iter()
+            .any(|chapter| chapter.kind == ChapterKind::Tests)
+    );
 }
 
 // Chapter validation and coverage

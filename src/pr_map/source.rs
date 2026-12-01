@@ -142,7 +142,7 @@ fn load_bitbucket(
         .unwrap_or_default();
     let diff = run_bt(
         executor,
-        &["pr", "diff", &id, "--no-color"],
+        &["pr", "diff", &id, "--no-color", "--include-tests"],
         BT_DIFF_LIMIT,
         BT_DIFF_TIMEOUT,
         "load the Bitbucket pull request diff",
