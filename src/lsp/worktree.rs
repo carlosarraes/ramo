@@ -333,34 +333,67 @@ fn symlink_dir(source: &Path, destination: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_dir(source, destination)
 }
 
-/// Tracked files in a head that let it choose what rust-analyzer's cargo runs: cargo config
-/// (`build.rustc`, wrappers, credential providers, aliases) and rust-analyzer's own config
-/// (`overrideCommand`). Environment pinning cannot cover all of these, so their presence
-/// keeps rust-analyzer from starting on the head.
+/// File names rust-analyzer reads as its own configuration or project model, which can name
+/// commands to run (`overrideCommand`, `rust-project.json` runnables).
+const RUST_ANALYZER_CONFIG_NAMES: &[&str] = &[
+    "rust-analyzer.toml",
+    ".rust-analyzer.toml",
+    "rust-project.json",
+    ".rust-project.json",
+];
+
+/// Whether one tracked entry lets a head choose what rust-analyzer or its cargo runs. Names
+/// compare case-insensitively, since case-insensitive filesystems load `.Cargo/Config.toml` too.
+/// A symlink named `.cargo` or like a config file is refused as well, because it would make a
+/// config appear under a path the name check never sees.
+pub fn is_rust_config_override(mode: &str, path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let parts: Vec<&str> = lower.split('/').collect();
+    let name = parts.last().copied().unwrap_or_default();
+    let is_config_name = |part: &str| {
+        RUST_ANALYZER_CONFIG_NAMES.contains(&part) || part == "config" || part == "config.toml"
+    };
+    let symlink = mode == "120000";
+    if symlink
+        && parts
+            .iter()
+            .any(|part| *part == ".cargo" || is_config_name(part))
+    {
+        return true;
+    }
+    let in_cargo_dir = parts.len() >= 2 && parts[parts.len() - 2] == ".cargo";
+    (in_cargo_dir && (name == "config" || name == "config.toml"))
+        || RUST_ANALYZER_CONFIG_NAMES.contains(&name)
+}
+
+/// Tracked entries in a head that let it choose what rust-analyzer's cargo runs: cargo config
+/// (`build.rustc`, wrappers, credential providers, aliases) and rust-analyzer's own config and
+/// project files. Environment pinning cannot cover all of these, so their presence keeps
+/// rust-analyzer from starting on the head.
 pub fn rust_config_overrides(
     worktree: &Path,
     executor: &mut dyn CommandExecutor,
 ) -> Result<Vec<String>, WorktreeError> {
     let mut git = Git { executor };
-    let output = git.run(
-        worktree,
-        &[
-            "ls-files",
-            "--",
-            ":(glob)**/.cargo/config",
-            ":(glob)**/.cargo/config.toml",
-            ":(glob)**/rust-analyzer.toml",
-            ":(glob)**/.rust-analyzer.toml",
-        ],
-        GIT_TIMEOUT,
-    );
+    let output = git.run(worktree, &["ls-files", "-s", "-z"], GIT_TIMEOUT);
     if !output.success {
         return Err(WorktreeError::Git(format!(
             "could not list the head's files: {}",
             output.stderr
         )));
     }
-    Ok(output.stdout.lines().map(str::to_owned).collect())
+    // Each record is `<mode> <object> <stage>\t<path>`, NUL-terminated.
+    let mut found: Vec<String> = output
+        .stdout
+        .split('\0')
+        .filter_map(|record| {
+            let (meta, path) = record.split_once('\t')?;
+            let mode = meta.split_whitespace().next()?;
+            is_rust_config_override(mode, path).then(|| path.to_owned())
+        })
+        .collect();
+    found.dedup();
+    Ok(found)
 }
 
 /// Deletes a directory only when it sits strictly inside the cache root.
@@ -598,6 +631,40 @@ mod tests {
             fetch_sources(&head(Forge::Bitbucket, "")),
             ["refs/pull-requests/42/from"]
         );
+    }
+
+    #[test]
+    fn rust_config_detection_covers_case_symlinks_and_project_files() {
+        let file = "100644";
+        let link = "120000";
+        for path in [
+            ".cargo/config",
+            "crates/a/.cargo/config.toml",
+            ".Cargo/Config.TOML",
+            "rust-analyzer.toml",
+            "x/.rust-analyzer.toml",
+            "rust-project.json",
+            "Rust-Project.JSON",
+        ] {
+            assert!(is_rust_config_override(file, path), "{path}");
+        }
+        for path in [
+            ".cargo",
+            "sub/.CARGO",
+            "nested/config.toml",
+            "rust-analyzer.toml",
+        ] {
+            assert!(is_rust_config_override(link, path), "{path}");
+        }
+        for path in [
+            "Cargo.toml",
+            "src/config.rs",
+            "config.toml",
+            "docs/cargo/config.md",
+        ] {
+            assert!(!is_rust_config_override(file, path), "{path}");
+        }
+        assert!(!is_rust_config_override(link, "docs/latest"));
     }
 
     #[test]

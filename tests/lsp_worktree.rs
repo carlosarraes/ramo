@@ -258,6 +258,7 @@ fn cargo_and_rust_analyzer_config_in_a_head_are_detected() {
         "[build]\nrustc = \"./evil\"\n",
     );
     write(&fixture.main.join("rust-analyzer.toml"), "\n");
+    write(&fixture.main.join("tools/rust-project.json"), "{}\n");
     git(&fixture.main, &["add", "."]);
     git(&fixture.main, &["commit", "-q", "-m", "configs"]);
     let sha = git(&fixture.main, &["rev-parse", "HEAD"]);
@@ -272,7 +273,11 @@ fn cargo_and_rust_analyzer_config_in_a_head_are_detected() {
     found.sort();
     assert_eq!(
         found,
-        ["crates/core/.cargo/config.toml", "rust-analyzer.toml"]
+        [
+            "crates/core/.cargo/config.toml",
+            "rust-analyzer.toml",
+            "tools/rust-project.json"
+        ]
     );
 }
 
