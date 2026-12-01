@@ -15,6 +15,7 @@ use crate::session::SessionCommand;
 pub enum Action {
     Print(String),
     Review(ReviewInput),
+    Map(MapCommand),
     InstallPi,
     UninstallPi,
     MarkupRender(MarkupRenderOptions),
@@ -22,6 +23,14 @@ pub enum Action {
     Session(SessionCommand),
     DaemonServe,
     SkillPath,
+}
+
+/// `ramo map`: the map request plus the review input used to resolve config for the UI.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MapCommand {
+    pub request: crate::pr_map::MapRequest,
+    pub json: bool,
+    pub review: ReviewInput,
 }
 
 #[derive(Debug, PartialEq, Eq)]

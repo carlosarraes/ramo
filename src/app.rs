@@ -205,6 +205,12 @@ pub enum RemoteReviewOutcome {
     Discarded,
 }
 
+struct ChapterState {
+    session: crate::pr_map::ChapterSession,
+    active: Option<String>,
+    stashed_annotations: Vec<Annotation>,
+}
+
 pub struct AppRunResult {
     pub annotations: Vec<Annotation>,
     pub remote_outcome: Option<RemoteReviewOutcome>,
@@ -309,6 +315,7 @@ pub struct App {
     review_heading: ReviewHeading,
     screen: AppScreen,
     review_map: Option<ReviewMapController>,
+    chapter_session: Option<ChapterState>,
     ask_settings: AskSettings,
     ask_runtime: AskRuntime,
     ask_jobs: HashMap<AskId, String>,
@@ -572,6 +579,7 @@ impl App {
             review_heading: ReviewHeading::Local("Working tree".into()),
             screen: AppScreen::Review,
             review_map: None,
+            chapter_session: None,
             ask_settings: AskSettings::from_config(config, pager_mode),
             ask_runtime: AskRuntime::new(),
             ask_jobs: HashMap::new(),
@@ -600,6 +608,33 @@ impl App {
             self.screen = AppScreen::ReviewMap;
             self.input_mode = InputMode::ReviewMap;
         }
+    }
+
+    /// Switches the map pane to AI chapters for `ramo map`. Requires `attach_review_map` first.
+    pub fn attach_chapters(
+        &mut self,
+        session: crate::pr_map::ChapterSession,
+        reviewed: Vec<String>,
+    ) {
+        if let Some(controller) = self.review_map.as_mut() {
+            controller.attach_chapters(
+                crate::pr_map::chapter_entries(&session.map),
+                reviewed,
+                session.map.provider.name(),
+            );
+        }
+        self.chapter_session = Some(ChapterState {
+            session,
+            active: None,
+            stashed_annotations: Vec::new(),
+        });
+    }
+
+    /// The chapter whose hunks the diff view currently shows.
+    pub fn active_chapter(&self) -> Option<&str> {
+        self.chapter_session
+            .as_ref()
+            .and_then(|state| state.active.as_deref())
     }
 
     pub fn render_to_string(&mut self, width: u16, height: u16) -> String {
@@ -911,7 +946,7 @@ impl App {
         run_result?;
         disable_result?;
         Ok(AppRunResult {
-            annotations: self.review_controller.export_annotations(),
+            annotations: self.export_all_annotations(),
             remote_outcome: self.remote_outcome(),
         })
     }
@@ -1760,8 +1795,81 @@ impl App {
                 }
             }
             ReviewMapEffect::OpenHelp => self.input_mode = InputMode::Help,
+            ReviewMapEffect::OpenChapter { chapter_id, path } => {
+                self.open_chapter(&chapter_id, path.as_deref(), viewport)
+            }
+            ReviewMapEffect::ChapterReviewedChanged { reviewed } => {
+                if let Some(state) = &self.chapter_session
+                    && let Err(error) = state.session.save_reviewed(&reviewed)
+                {
+                    self.toast = Some(format!("Could not save reviewed chapters: {error}"));
+                }
+            }
             ReviewMapEffect::None | ReviewMapEffect::Redraw => {}
         }
+    }
+
+    /// Notes written while another chapter was open, followed by the current chapter's notes.
+    pub fn export_all_annotations(&self) -> Vec<Annotation> {
+        let mut annotations = self
+            .chapter_session
+            .as_ref()
+            .map(|state| state.stashed_annotations.clone())
+            .unwrap_or_default();
+        annotations.extend(self.review_controller.export_annotations());
+        annotations
+    }
+
+    /// Replaces the diff with one chapter's hunks. Notes do not survive `replace_files` for files
+    /// outside the new chapter, so they are exported and set aside before switching.
+    fn open_chapter(&mut self, chapter_id: &str, path: Option<&str>, viewport: Viewport) {
+        let Some(state) = self.chapter_session.as_mut() else {
+            return;
+        };
+        if state.active.as_deref() != Some(chapter_id) {
+            let files =
+                crate::pr_map::chapter_files(&state.session.map, &state.session.files, chapter_id);
+            if files.is_empty() {
+                self.toast = Some("This chapter has no hunks in the current diff".into());
+                return;
+            }
+            state
+                .stashed_annotations
+                .extend(self.review_controller.export_annotations());
+            state.active = Some(chapter_id.to_owned());
+            let title = state
+                .session
+                .map
+                .chapter(chapter_id)
+                .map(|chapter| chapter.title.clone())
+                .unwrap_or_default();
+            let position = state
+                .session
+                .map
+                .chapters
+                .iter()
+                .position(|chapter| chapter.id == chapter_id)
+                .map_or(0, |index| index + 1);
+            let total = state.session.map.chapters.len();
+            self.review_controller.clear_human_notes(None, viewport);
+            self.review_controller.replace_files(files, viewport);
+            self.synchronize_review_files();
+            self.toast = Some(format!("Chapter {position}/{total}: {title}"));
+        }
+        let target = path
+            .and_then(|path| {
+                self.review_controller
+                    .files()
+                    .iter()
+                    .find(|file| file.path == path)
+            })
+            .or_else(|| self.review_controller.files().first())
+            .map(|file| file.id.clone());
+        if let Some(file_id) = target {
+            self.review_controller
+                .apply(ReviewAction::SelectFile(file_id), viewport);
+        }
+        self.show_review_screen();
     }
 
     fn toggle_pr_description(&mut self, viewport: Viewport) {

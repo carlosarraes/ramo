@@ -6,14 +6,16 @@ use std::time::Instant;
 
 use crate::annotations::{model::Annotation, output};
 use crate::app::{App, AppScreen, RemoteReviewOutcome};
-use crate::cli::{Action, Invocation};
-use crate::config::{ConfigPaths, ConfigResolver};
+use crate::cli::{Action, Invocation, MapCommand};
+use crate::config::{ConfigPaths, ConfigResolver, ResolvedConfig};
 use crate::core::input::{ReviewInput, ReviewOutput};
 use crate::diff::model::{DiffFile, FileChangeKind};
 use crate::error::AppError;
 use crate::input::{LoadContext, LoadOutcome, ReviewLoader};
 use crate::pager::{page_plain_text, resolve_text_pager};
 use crate::pi_extension;
+use crate::pr_map::cache::MapCache;
+use crate::pr_map::runner::CliModelRunner;
 use crate::process::command::SystemCommandExecutor;
 use crate::remote_review::RemoteReviewPublisher;
 use crate::review::{ContextSourceLoader, NativeContextSourceLoader};
@@ -37,7 +39,7 @@ pub enum StartupAction {
 pub fn resolve_action(action: &Action) -> StartupAction {
     match action {
         Action::Print(_) => StartupAction::Print,
-        Action::Review(_) => StartupAction::Review,
+        Action::Review(_) | Action::Map(_) => StartupAction::Review,
         Action::InstallPi => StartupAction::InstallPi,
         Action::UninstallPi => StartupAction::UninstallPi,
         Action::MarkupRender(_) | Action::MarkupGuide => StartupAction::Markup,
@@ -101,10 +103,18 @@ pub fn run(invocation: Invocation) -> Result<ExitCode, AppError> {
             Ok(ExitCode::SUCCESS)
         }
         Action::Review(input) => run_review(input, invocation.output),
+        Action::Map(command) => run_map(command, invocation.output),
     }
 }
 
-fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCode, AppError> {
+/// Config shared by every review UI launch.
+struct ReviewSetup {
+    cwd: PathBuf,
+    config_paths: ConfigPaths,
+    resolved_config: ResolvedConfig,
+}
+
+fn resolve_review_setup(input: &ReviewInput) -> Result<ReviewSetup, AppError> {
     let cwd = std::env::current_dir()?;
     let config_paths = ConfigPaths::discover(&cwd);
     // Rewrite a pre-0.1.0 user config into sections before resolving, so the notice can name
@@ -113,7 +123,7 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
         .user
         .as_deref()
         .and_then(|path| crate::config::migrate_user_config(path).ok().flatten());
-    let mut resolved_config = ConfigResolver::new(config_paths.clone()).resolve(&input)?;
+    let mut resolved_config = ConfigResolver::new(config_paths.clone()).resolve(input)?;
     if let Some(migration) = migration {
         resolved_config.startup_notices.push(format!(
             "Config migrated to sections • backup at {} • {}",
@@ -121,10 +131,39 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
             migration.moved.join(" • ")
         ));
     }
+    Ok(ReviewSetup {
+        cwd,
+        config_paths,
+        resolved_config,
+    })
+}
+
+/// A loaded review ready for the terminal UI.
+struct ReviewLaunch {
+    input: ReviewInput,
+    review_output: ReviewOutput,
+    setup: ReviewSetup,
+    loaded: crate::input::LoadedReview,
+    pull_request: Option<(
+        crate::remote_review::PullRequestReviewContext,
+        Box<dyn RemoteReviewPublisher>,
+    )>,
+    context_loader: Box<dyn ContextSourceLoader>,
+    imported_threads: Vec<crate::remote_review::GithubReviewThread>,
+    with_comments_requested: bool,
+    heading: Option<ReviewHeading>,
+    chapters: Option<(crate::pr_map::ChapterSession, Vec<String>)>,
+    finish_local_annotations: bool,
+}
+
+fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCode, AppError> {
+    let setup = resolve_review_setup(&input)?;
+    let cwd = setup.cwd.clone();
+    let resolved_config = &setup.resolved_config;
     let runner = SystemCommandRunner;
     let load_context = LoadContext {
         cwd: &cwd,
-        config: &resolved_config,
+        config: resolved_config,
         runner: &runner,
     };
     let stdin = io::stdin();
@@ -167,6 +206,110 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
         }
     };
 
+    let finish_local_annotations = !matches!(input, ReviewInput::PullRequest { .. });
+    launch_review(ReviewLaunch {
+        input,
+        review_output,
+        setup,
+        loaded,
+        pull_request,
+        context_loader,
+        imported_threads,
+        with_comments_requested,
+        heading: None,
+        chapters: None,
+        finish_local_annotations,
+    })
+}
+
+fn run_map(command: MapCommand, review_output: ReviewOutput) -> Result<ExitCode, AppError> {
+    let cache = MapCache::discover();
+    let mut executor = SystemCommandExecutor;
+    let mut model = CliModelRunner::new(command.request.provider, SystemCommandExecutor);
+    let prepared = crate::pr_map::prepare_map(
+        command.request,
+        &mut executor,
+        &mut model,
+        cache.as_ref(),
+        &mut |line| eprintln!("ramo: {line}"),
+    )?;
+    if command.json {
+        println!("{}", crate::pr_map::render_json(&prepared.map));
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let setup = resolve_review_setup(&command.review)?;
+    let snapshot = prepared.snapshot;
+    let mut files = prepared.files;
+    let context_loader: Box<dyn ContextSourceLoader> = match &snapshot.github {
+        Some(context) => {
+            crate::input::attach_remote_sources(&mut files, context);
+            Box::new(crate::github::GithubContextSourceLoader::new(
+                SystemCommandExecutor,
+            ))
+        }
+        None => Box::new(NativeContextSourceLoader::default()),
+    };
+    let heading = match snapshot.forge {
+        crate::pr_map::model::Forge::Github => ReviewHeading::PullRequest {
+            number: snapshot.number,
+            title: snapshot.title.clone(),
+            base_ref: snapshot.base_ref.clone(),
+            head_ref: snapshot.head_ref.clone(),
+        },
+        crate::pr_map::model::Forge::Bitbucket => ReviewHeading::Local(format!(
+            "Bitbucket PR #{} · {} ← {} · {}",
+            snapshot.number, snapshot.base_ref, snapshot.head_ref, snapshot.title
+        )),
+    };
+    let loaded = crate::input::LoadedReview {
+        changeset: crate::core::changeset::Changeset::new(
+            format!("{} PR #{}", snapshot.forge.label(), snapshot.number),
+            snapshot.title.clone(),
+            files.clone(),
+        ),
+        reload_plan: crate::input::ReloadPlan::None,
+        agent_context: crate::notes::AgentContextSource::None,
+    };
+    let session = crate::pr_map::ChapterSession {
+        map: prepared.map,
+        files,
+        cache,
+    };
+    launch_review(ReviewLaunch {
+        input: command.review,
+        review_output,
+        setup,
+        loaded,
+        pull_request: None,
+        context_loader,
+        imported_threads: Vec::new(),
+        with_comments_requested: false,
+        heading: Some(heading),
+        chapters: Some((session, prepared.reviewed)),
+        finish_local_annotations: true,
+    })
+}
+
+fn launch_review(launch: ReviewLaunch) -> Result<ExitCode, AppError> {
+    let ReviewLaunch {
+        input,
+        review_output,
+        setup,
+        loaded,
+        pull_request,
+        context_loader,
+        imported_threads,
+        with_comments_requested,
+        heading,
+        chapters,
+        finish_local_annotations,
+    } = launch;
+    let ReviewSetup {
+        cwd,
+        config_paths,
+        mut resolved_config,
+    } = setup;
     if loaded.changeset.files.is_empty() {
         eprintln!("No changes to review.");
         return Ok(ExitCode::SUCCESS);
@@ -223,7 +366,9 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     };
 
     let session_descriptor = crate::session::create_session_descriptor(&input, &loaded, &cwd);
-    let review_heading = if let Some((context, _)) = pull_request.as_ref() {
+    let review_heading = if let Some(heading) = heading {
+        heading
+    } else if let Some((context, _)) = pull_request.as_ref() {
         ReviewHeading::PullRequest {
             number: context.number,
             title: context.title.clone(),
@@ -266,6 +411,9 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
                 initial_screen(input.kind(), pager_mode, resolved_config.start_on_map)
                     == AppScreen::ReviewMap;
             app.attach_review_map(map, start_on_map);
+            if let Some((session, reviewed)) = chapters {
+                app.attach_chapters(session, reviewed);
+            }
         }
         Err(message) => {
             eprintln!("ramo: Review Map disabled: {message}");
@@ -336,7 +484,7 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
     let restore_result = terminal.restore();
     restore_result?;
     let result = app_result?;
-    if should_finish_local_annotations(&input, result.remote_outcome) {
+    if finish_local_annotations && result.remote_outcome.is_none() {
         finish_annotations(result.annotations, review_output)?;
     }
     Ok(ExitCode::SUCCESS)

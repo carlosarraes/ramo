@@ -60,7 +60,7 @@ pub(super) fn load(
     })
 }
 
-fn attach_remote_sources(files: &mut [DiffFile], context: &PullRequestReviewContext) {
+pub fn attach_remote_sources(files: &mut [DiffFile], context: &PullRequestReviewContext) {
     for file in files.iter_mut().filter(|file| !file.is_binary) {
         let old_path = file.previous_path.as_deref().unwrap_or(&file.path);
         file.old_source = if file.change_kind == FileChangeKind::Added {

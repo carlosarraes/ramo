@@ -1,5 +1,6 @@
 mod state;
 
 pub use state::{
-    ReviewMapAction, ReviewMapController, ReviewMapEffect, ReviewMapRow, ReviewMapSnapshot,
+    ChapterEntry, ChapterFileEntry, ChapterSummary, ReviewMapAction, ReviewMapController,
+    ReviewMapEffect, ReviewMapRow, ReviewMapSnapshot,
 };

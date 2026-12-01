@@ -46,6 +46,65 @@ Ramo builds an exact Review Map locally from the diff, with file groups, paths, 
 
 `ramo pr N` opens the Review Map first. Use `j`/`k` or arrows to move, `h`/`l` to fold or expand, Enter to open one file, `/` to filter, and `M` to switch between map and code. Lowercase `m` keeps its hunk-header binding. Local diffs remain code-first; press `M` for their deterministic map. To open pull requests directly on code, set `[map] start_on = false` or pass `--no-start-on-map`.
 
+### ramo map
+
+`ramo map N` asks a model to split pull request `N` into review chapters (types and contracts first, then the core change, its callers, tests, and mechanical changes last), then opens them in the Review Map pane.
+
+```bash
+ramo map 123                      # map with Claude, open the chapter list
+ramo map 123 --provider codex     # map with Codex instead
+ramo map 123 --refresh            # ignore the cache and map again
+ramo map 123 --json               # print the map JSON and exit
+```
+
+**Forges.** Ramo reads the current repository's remotes, preferring `origin` and otherwise the first remote, in ssh or https form. `github.com` pull requests load through the authenticated [GitHub CLI](https://cli.github.com/) (`gh`); `bitbucket.org` pull requests load through `bt` (`bt pr view N -o json` and `bt pr diff N --no-color`). Any other host, a repository without remotes, or a missing `gh`/`bt` binary exits non-zero with an error naming the problem.
+
+**Providers.** The model never runs directly: `--provider claude` (the default) runs `cs run -p --output-format text`, and `--provider codex` runs `cx run -- exec --skip-git-repo-check --sandbox read-only -`. Both receive the prompt on stdin, are limited to 5 minutes and 2 MiB of output, and print `mapping … with <provider>...` on stderr while they run. Ramo sends the PR title, the description (truncated), and a hunk index capped at about 60 KB. When it is over budget, excerpts are shortened first, then dropped for the largest files. A reply that is not valid JSON gets one corrective retry. After that retry, or if the model process fails, `ramo map` exits non-zero and shows the tail of the process's stderr.
+
+Ramo then checks the chapters: unknown hunk ids are dropped, a hunk listed twice stays in its first chapter, empty chapters disappear, mechanical chapters move to the end, and any hunk the model left out lands in a final `Other` chapter. Every hunk ends up in exactly one chapter.
+
+**Cache.** Maps are stored in `$XDG_CACHE_HOME/ramo/maps/<owner_repo>-<N>-<head-sha>.json` (`~/.cache/ramo/maps` when `XDG_CACHE_HOME` is unset), with reviewed-chapter marks next to them in `<same name>.reviewed.json`. A later run for the same head commit reuses the map and its marks without calling the model. A new head commit, or `--refresh`, maps again and starts with no chapters marked reviewed. Switching `--provider` also needs `--refresh` while a map for that head exists.
+
+**Keys.** The chapter list shows each chapter's title, kind, hunk count and why it exists. Mechanical chapters start collapsed. Enter on a chapter, or on one of its files, opens the diff filtered to that chapter's hunks, in chapter order; `M` returns to the list. In the list, `v` marks the selected chapter reviewed (saved immediately) and `T` hides or shows test chapters; `j`/`k`, `h`/`l`, `/` and `?` work as in the Review Map. Notes written in one chapter are kept when you switch chapters and are offered for saving as Markdown when you quit; they are not published to the forge.
+
+**JSON schema** (`--json`, `schema_version` 1; new optional fields may be added without a version bump):
+
+```json
+{
+  "schema_version": 1,
+  "forge": "github",                  // "github" | "bitbucket"
+  "repository": "owner/repo",
+  "pull_request": 123,
+  "title": "Add B",
+  "head_sha": "4f1c…",                // Bitbucket reports a 12-character short hash
+  "base_ref": "main",
+  "provider": "claude",               // "claude" | "codex"
+  "generated_at": "2026-12-01T12:00:00.000Z",
+  "chapters": [
+    {
+      "id": "c1",
+      "title": "New types",
+      "why": "Adds the B struct the rest of the change uses",
+      "kind": "core",                 // "core" | "support" | "tests" | "mechanical"
+      "hunk_ids": ["h1", "h2"]
+    }
+  ],
+  "hunks": [
+    {
+      "id": "h1",                     // h1..hN in unified-diff order
+      "file": "src/model.rs",
+      "previous_file": null,          // set for renames
+      "hunk_index": 0,                // position within the file's hunks; null = whole file (binary, pure rename)
+      "old_start": 1, "old_lines": 2,
+      "new_start": 1, "new_lines": 3,
+      "additions": 1, "deletions": 0
+    }
+  ]
+}
+```
+
+Chapters are in review order, and `hunks` lists every hunk of the diff, so a consumer can join a chapter's `hunk_ids` to the diff by `file` and `hunk_index`.
+
 Version 0.1.6 removes `ramo-server`, server-backed map enrichment, and the Android app. `ramo server ...` exits with an explicit removal error. Old `review_map_server`, `review_map_token_file`, and `ai_summaries` settings, including their `[map]` equivalents and model settings, produce warnings naming each removed key. Keep only `start_on` in `[map]`. Ask and chat continue to use Pi.
 
 ## Verified review inputs

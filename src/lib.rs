@@ -16,6 +16,7 @@ pub mod markup;
 pub mod notes;
 pub mod pager;
 pub mod pi_extension;
+pub mod pr_map;
 pub mod process;
 pub mod remote_review;
 pub mod review;

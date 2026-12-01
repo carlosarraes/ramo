@@ -34,6 +34,8 @@ pub enum Command {
     Diff(DiffArgs),
     /// Review and publish feedback on a GitHub pull request.
     Pr(PrArgs),
+    /// Open an AI chapter map of a GitHub or Bitbucket pull request.
+    Map(MapArgs),
     /// Review the latest commit or a given revision.
     Show(ShowArgs),
     /// Review a patch file or patch text from stdin.
@@ -92,6 +94,29 @@ pub struct PrArgs {
     /// Include unresolved GitHub review threads as read-only notes.
     #[arg(long)]
     pub with_comments: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MapArgs {
+    #[command(flatten)]
+    pub review: ReviewFlags,
+    #[arg(value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..))]
+    pub number: u64,
+    /// Model that writes the chapters, launched through `cs` (claude) or `cx` (codex).
+    #[arg(long, value_enum, default_value_t = ProviderArg::Claude)]
+    pub provider: ProviderArg,
+    /// Regenerate the map even when one is cached for the pull request's head commit.
+    #[arg(long)]
+    pub refresh: bool,
+    /// Print the map as JSON and exit instead of opening the review UI.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProviderArg {
+    Claude,
+    Codex,
 }
 
 #[derive(Debug, Subcommand)]

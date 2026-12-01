@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use super::args::{
-    Cli, Command, DaemonCommand, DiffArgs, DifftoolArgs, LayoutArg, MarkupColorArg, MarkupCommand,
-    PrArgs, ReviewFlags, SessionCommand as CliSessionCommand, SessionCommentCommand,
-    SessionCommentTypeArg, SessionNavigateArgs, SessionReloadArgs, SessionSelectorArgs, ShowArgs,
-    SkillCommand, StashCommand, StashShowArgs,
+    Cli, Command, DaemonCommand, DiffArgs, DifftoolArgs, LayoutArg, MapArgs, MarkupColorArg,
+    MarkupCommand, PrArgs, ProviderArg, ReviewFlags, SessionCommand as CliSessionCommand,
+    SessionCommentCommand, SessionCommentTypeArg, SessionNavigateArgs, SessionReloadArgs,
+    SessionSelectorArgs, ShowArgs, SkillCommand, StashCommand, StashShowArgs,
 };
-use super::{Action, CliError, Invocation};
+use super::{Action, CliError, Invocation, MapCommand};
 use crate::core::input::{CommonOptions, LayoutMode, PatchSource, ReviewInput, ReviewOutput};
 use crate::markup::{MarkupColor, MarkupRenderOptions};
 use crate::session::{
@@ -36,6 +36,7 @@ pub fn normalize(cli: Cli, stdin_is_terminal: bool) -> Result<Invocation, CliErr
         }),
         (Some(Command::Diff(args)), None) => Action::Review(normalize_diff(args)?),
         (Some(Command::Pr(args)), None) => Action::Review(normalize_pr(args)),
+        (Some(Command::Map(args)), None) => Action::Map(normalize_map(args)),
         (Some(Command::Show(args)), None) => Action::Review(normalize_show(args)),
         (Some(Command::Patch(args)), None) => Action::Review(ReviewInput::Patch {
             source: match args.file {
@@ -89,6 +90,29 @@ fn normalize_pr(args: PrArgs) -> ReviewInput {
         number: args.number,
         with_comments: args.with_comments,
         options,
+    }
+}
+
+fn normalize_map(args: MapArgs) -> MapCommand {
+    let mut options = common_options(args.review, false, None);
+    options.watch = Some(false);
+    options.pager = Some(false);
+    options.start_on_map = Some(true);
+    MapCommand {
+        request: crate::pr_map::MapRequest {
+            number: args.number,
+            provider: match args.provider {
+                ProviderArg::Claude => crate::pr_map::model::Provider::Claude,
+                ProviderArg::Codex => crate::pr_map::model::Provider::Codex,
+            },
+            refresh: args.refresh,
+        },
+        json: args.json,
+        review: ReviewInput::PullRequest {
+            number: args.number,
+            with_comments: false,
+            options,
+        },
     }
 }
 

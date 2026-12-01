@@ -68,7 +68,7 @@ impl Widget for ReviewMapWidget<'_> {
             self.snapshot,
             self.theme,
         );
-        render_state(layout.state, buffer, self.theme);
+        render_state(layout.state, buffer, self.snapshot, self.theme);
         render_rows(layout.content, buffer, self.snapshot, self.theme);
         render_footer(
             layout.footer,
@@ -93,12 +93,16 @@ pub fn review_map_hits(area: Rect, snapshot: &ReviewMapSnapshot) -> Vec<ReviewMa
                 1,
             ),
             target: match row {
-                ReviewMapRow::Group { id, .. } => ReviewMapHitTarget::ToggleGroup {
-                    group_id: id.clone(),
-                },
-                ReviewMapRow::File { id, .. } => ReviewMapHitTarget::OpenFile {
-                    file_id: id.clone(),
-                },
+                ReviewMapRow::Group { id, .. } | ReviewMapRow::Chapter { id, .. } => {
+                    ReviewMapHitTarget::ToggleGroup {
+                        group_id: id.clone(),
+                    }
+                }
+                ReviewMapRow::File { id, .. } | ReviewMapRow::ChapterFile { id, .. } => {
+                    ReviewMapHitTarget::OpenFile {
+                        file_id: id.clone(),
+                    }
+                }
             },
         })
         .collect()
@@ -170,7 +174,12 @@ fn render_header(
     let removed = format!("−{}", snapshot.totals.deletions);
     let stats_width = width(&files) + width(&added) + 1 + width(&removed);
     let prefix_width = usize::from(area.width).saturating_sub(stats_width);
-    let prefix = truncate(&format!("{} · Review Map", heading.label()), prefix_width);
+    let pane = if snapshot.chapters.is_some() {
+        "Chapters"
+    } else {
+        "Review Map"
+    };
+    let prefix = truncate(&format!("{} · {pane}", heading.label()), prefix_width);
     buffer.set_stringn(area.x, area.y, &prefix, prefix_width, style);
     let mut x = area.x.saturating_add(prefix_width as u16);
     if x < area.right() {
@@ -202,11 +211,25 @@ fn render_header(
     }
 }
 
-fn render_state(area: Rect, buffer: &mut Buffer, theme: &AppTheme) {
+fn render_state(area: Rect, buffer: &mut Buffer, snapshot: &ReviewMapSnapshot, theme: &AppTheme) {
     if area.is_empty() {
         return;
     }
-    let message = "Exact diff structure";
+    let message = match &snapshot.chapters {
+        Some(chapters) => format!(
+            "AI chapters by {} · {}/{} reviewed{}",
+            chapters.provider,
+            chapters.reviewed,
+            chapters.total,
+            if chapters.tests_hidden {
+                " · test chapters hidden"
+            } else {
+                ""
+            }
+        ),
+        None => "Exact diff structure".to_owned(),
+    };
+    let message = message.as_str();
     let style = Style::default().fg(theme.muted).bg(theme.background);
     buffer.set_stringn(
         area.x.saturating_add(1),
@@ -240,6 +263,69 @@ fn render_rows(area: Rect, buffer: &mut Buffer, snapshot: &ReviewMapSnapshot, th
                 let fold = if *expanded { "▾" } else { "▸" };
                 let stats = format!("+{additions} −{deletions}");
                 let label = format!("{marker} {fold} {label}");
+                render_row_with_stats(
+                    area,
+                    y,
+                    buffer,
+                    RowText {
+                        label: &label,
+                        stats: &stats,
+                    },
+                    base,
+                    theme,
+                );
+            }
+            ReviewMapRow::Chapter {
+                title,
+                why,
+                kind,
+                hunk_count,
+                additions,
+                deletions,
+                expanded,
+                reviewed,
+                ..
+            } => {
+                let fold = if *expanded { "▾" } else { "▸" };
+                let done = if *reviewed { "✓ " } else { "" };
+                let hunks = if *hunk_count == 1 { "hunk" } else { "hunks" };
+                let why = if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {why}")
+                };
+                let label = format!(
+                    "{marker} {fold} {done}{title} [{}] {hunk_count} {hunks}{why}",
+                    kind.label()
+                );
+                let stats = format!("+{additions} −{deletions}");
+                let style = if *reviewed {
+                    base.fg(theme.muted)
+                } else {
+                    base.add_modifier(Modifier::BOLD)
+                };
+                render_row_with_stats(
+                    area,
+                    y,
+                    buffer,
+                    RowText {
+                        label: &label,
+                        stats: &stats,
+                    },
+                    style,
+                    theme,
+                );
+            }
+            ReviewMapRow::ChapterFile {
+                path,
+                hunks,
+                additions,
+                deletions,
+                ..
+            } => {
+                let noun = if *hunks == 1 { "hunk" } else { "hunks" };
+                let label = format!("{marker}     {path} · {hunks} {noun}");
+                let stats = format!("+{additions} −{deletions}");
                 render_row_with_stats(
                     area,
                     y,
@@ -328,7 +414,11 @@ fn render_footer(
         area.x,
         area.y,
         truncate(
-            notice.unwrap_or("Enter open · / filter · M/L/P/C switch · Ctrl-Q code"),
+            notice.unwrap_or(if snapshot.chapters.is_some() {
+                "Enter open chapter · v reviewed · T tests · / filter · M/L/P/C switch · Ctrl-Q code"
+            } else {
+                "Enter open · / filter · M/L/P/C switch · Ctrl-Q code"
+            }),
             help_width,
         ),
         help_width,

@@ -434,6 +434,8 @@ fn map_review_map(event: KeyEvent) -> Option<AppAction> {
         KeyCode::Enter => map(ReviewMapAction::OpenSelected),
         KeyCode::Char('/') => Some(AppAction::FocusReviewMapFilter),
         KeyCode::Char('?') => map(ReviewMapAction::OpenHelp),
+        KeyCode::Char('v') => map(ReviewMapAction::ToggleChapterReviewed),
+        KeyCode::Char('T') => map(ReviewMapAction::ToggleTestChapters),
         KeyCode::Esc => Some(AppAction::Cancel),
         _ => None,
     }

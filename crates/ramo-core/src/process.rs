@@ -44,6 +44,12 @@ pub trait CommandExecutor {
     fn execute(&mut self, request: CommandRequest) -> io::Result<CommandResult>;
 }
 
+impl<T: CommandExecutor + ?Sized> CommandExecutor for &mut T {
+    fn execute(&mut self, request: CommandRequest) -> io::Result<CommandResult> {
+        (**self).execute(request)
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemCommandExecutor;
 

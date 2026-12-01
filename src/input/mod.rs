@@ -4,6 +4,8 @@ mod patch;
 mod pull_request;
 mod vcs;
 
+pub use pull_request::attach_remote_sources;
+
 use std::error::Error;
 use std::fmt;
 use std::io::Read;
