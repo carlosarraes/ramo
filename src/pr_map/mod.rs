@@ -117,7 +117,8 @@ pub fn prepare_map(
     status: &mut dyn FnMut(&str),
 ) -> Result<PreparedMap, MapError> {
     let remotes = forge::list_remotes(executor)?;
-    let remote = forge::detect_forge(&remotes)?;
+    let remote =
+        forge::detect_forge_with(&remotes, |host| forge::resolve_ssh_hostname(host, executor))?;
     let snapshot = source::load_snapshot(&remote, request.number, executor)?;
     if snapshot.diff.trim().is_empty() {
         return Err(MapError::EmptyDiff {

@@ -7,6 +7,10 @@ use crate::process::command::{CaptureLimits, CommandExecutor, CommandRequest};
 use super::MapError;
 use super::model::Forge;
 
+const SSH_G_TIMEOUT: Duration = Duration::from_secs(3);
+const SSH_G_STDOUT_LIMIT: usize = 64 * 1024;
+const SSH_G_STDERR_LIMIT: usize = 8 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeRemote {
     pub forge: Forge,
@@ -49,8 +53,69 @@ pub fn forge_for_host(host: &str) -> Option<Forge> {
     }
 }
 
+/// Reads the `hostname` line from `ssh -G` output. Fail closed on a missing or empty value.
+pub fn hostname_from_ssh_g(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("hostname") {
+            continue;
+        }
+        let host = parts.next()?.trim_matches('"').to_ascii_lowercase();
+        if host.is_empty() {
+            return None;
+        }
+        return Some(host);
+    }
+    None
+}
+
+fn is_safe_ssh_host_alias(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+/// Resolves an SSH config host alias with `ssh -G`. Fail closed on any error, timeout, unsafe
+/// host string, or missing hostname line.
+pub fn resolve_ssh_hostname(host: &str, executor: &mut dyn CommandExecutor) -> Option<String> {
+    if !is_safe_ssh_host_alias(host) {
+        return None;
+    }
+    let result = executor
+        .execute(CommandRequest {
+            argv: ["ssh", "-G", host].map(OsString::from).to_vec(),
+            env: Vec::new(),
+            stdin: None,
+            inherit_stdio: false,
+            limits: Some(CaptureLimits::new(
+                SSH_G_STDOUT_LIMIT,
+                SSH_G_STDERR_LIMIT,
+                SSH_G_TIMEOUT,
+            )),
+        })
+        .ok()?;
+    if result.timed_out || result.code != Some(0) || result.stdout_truncated {
+        return None;
+    }
+    hostname_from_ssh_g(&String::from_utf8_lossy(&result.stdout))
+}
+
 /// Picks `origin` when it exists, otherwise the first listed remote, and resolves its forge.
 pub fn detect_forge(remotes: &[(String, String)]) -> Result<ForgeRemote, MapError> {
+    detect_forge_with(remotes, |_| None)
+}
+
+/// Like [`detect_forge`], but when the remote host is not a known forge host, `resolve_host` can
+/// map an SSH config alias (for example `github-tenkaha`) to `github.com` or `bitbucket.org`.
+/// Returning `None` or an unknown hostname is a closed failure: the original host is reported.
+pub fn detect_forge_with(
+    remotes: &[(String, String)],
+    mut resolve_host: impl FnMut(&str) -> Option<String>,
+) -> Result<ForgeRemote, MapError> {
     let (name, url) = remotes
         .iter()
         .find(|(name, _)| name == "origin")
@@ -60,10 +125,24 @@ pub fn detect_forge(remotes: &[(String, String)]) -> Result<ForgeRemote, MapErro
         remote: name.clone(),
         host: url.clone(),
     })?;
-    let forge = forge_for_host(&host).ok_or_else(|| MapError::UnknownForge {
-        remote: name.clone(),
-        host: host.clone(),
-    })?;
+    let (forge, host) = if let Some(forge) = forge_for_host(&host) {
+        (forge, host)
+    } else if let Some(resolved) = resolve_host(&host) {
+        match forge_for_host(&resolved) {
+            Some(forge) => (forge, resolved),
+            None => {
+                return Err(MapError::UnknownForge {
+                    remote: name.clone(),
+                    host,
+                });
+            }
+        }
+    } else {
+        return Err(MapError::UnknownForge {
+            remote: name.clone(),
+            host,
+        });
+    };
     Ok(ForgeRemote {
         forge,
         remote: name.clone(),

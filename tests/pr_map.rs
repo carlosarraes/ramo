@@ -7,7 +7,9 @@ use ramo::config::ResolvedConfig;
 use ramo::diff::parser::parse_unified_diff;
 use ramo::pr_map::cache::MapCache;
 use ramo::pr_map::chapters::{parse_response, validate_chapters};
-use ramo::pr_map::forge::{detect_forge, parse_remote_url};
+use ramo::pr_map::forge::{
+    detect_forge, detect_forge_with, hostname_from_ssh_g, parse_remote_url, resolve_ssh_hostname,
+};
 use ramo::pr_map::index::{build_hunk_refs, render_hunk_index};
 use ramo::pr_map::model::{ChapterKind, Forge, Provider};
 use ramo::pr_map::runner::{CliModelRunner, ModelRunner};
@@ -126,11 +128,18 @@ impl CommandExecutor for FakeForge {
         }
         let joined = argv.join(" ");
         self.calls.push(joined.clone());
-        let stdout = self
-            .responses
-            .get(&joined)
-            .unwrap_or_else(|| panic!("unexpected command: {joined}"));
-        ok(stdout)
+        if let Some(stdout) = self.responses.get(&joined) {
+            return ok(stdout);
+        }
+        // Unscripted `ssh -G <host>` behaves like OpenSSH: print hostname <host> and exit 0.
+        // Scripted aliases override this. Other unexpected commands still fail the test.
+        if argv.first().map(String::as_str) == Some("ssh")
+            && argv.get(1).map(String::as_str) == Some("-G")
+        {
+            let host = argv.get(2).map(String::as_str).unwrap_or("");
+            return ok(&format!("hostname {host}\n"));
+        }
+        panic!("unexpected command: {joined}");
     }
 }
 
@@ -269,6 +278,134 @@ fn unknown_hosts_and_missing_remotes_are_clear_errors() {
 
     let error = detect_forge(&[]).unwrap_err().to_string();
     assert!(error.contains("no git remote"), "{error}");
+}
+
+#[test]
+fn ssh_g_output_reads_the_hostname_line_and_fails_closed() {
+    let output = concat!(
+        "host github-tenkaha\n",
+        "user git\n",
+        "hostname github.com\n",
+        "port 22\n",
+    );
+    assert_eq!(hostname_from_ssh_g(output).as_deref(), Some("github.com"));
+    assert_eq!(
+        hostname_from_ssh_g("HostName SSH.GitHub.COM\n").as_deref(),
+        Some("ssh.github.com")
+    );
+    assert_eq!(hostname_from_ssh_g("host github-tenkaha\nuser git\n"), None);
+    assert_eq!(hostname_from_ssh_g("hostname\n"), None);
+    assert_eq!(hostname_from_ssh_g(""), None);
+}
+
+#[test]
+fn ssh_host_aliases_resolve_through_an_injected_resolver() {
+    let listed = remotes(&[("origin", "git@github-tenkaha:apollo-brokers/monorepo.git")]);
+    let mut resolved = Vec::new();
+    let forge = detect_forge_with(&listed, |host| {
+        resolved.push(host.to_owned());
+        (host == "github-tenkaha").then(|| "github.com".to_owned())
+    })
+    .unwrap();
+    assert_eq!(resolved, ["github-tenkaha"]);
+    assert_eq!(forge.forge, Forge::Github);
+    assert_eq!(forge.host, "github.com");
+    assert_eq!(forge.slug, "apollo-brokers/monorepo");
+    assert_eq!(forge.remote, "origin");
+
+    let listed = remotes(&[("origin", "git@work-bb:team/service.git")]);
+    let forge = detect_forge_with(&listed, |host| {
+        (host == "work-bb").then(|| "bitbucket.org".to_owned())
+    })
+    .unwrap();
+    assert_eq!(forge.forge, Forge::Bitbucket);
+    assert_eq!(forge.host, "bitbucket.org");
+    assert_eq!(forge.slug, "team/service");
+}
+
+#[test]
+fn ssh_host_alias_resolution_fails_closed() {
+    let listed = remotes(&[("origin", "git@github-tenkaha:owner/repo.git")]);
+    let error = detect_forge_with(&listed, |_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("github-tenkaha"), "{error}");
+    assert!(error.contains("github.com and bitbucket.org"), "{error}");
+
+    let error = detect_forge_with(&listed, |_| Some("gitlab.com".to_owned()))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("github-tenkaha"), "{error}");
+
+    let mut called = false;
+    let forge = detect_forge_with(
+        &remotes(&[("origin", "git@github.com:owner/repo.git")]),
+        |_| {
+            called = true;
+            Some("should-not-run".to_owned())
+        },
+    )
+    .unwrap();
+    assert!(!called);
+    assert_eq!(forge.forge, Forge::Github);
+    assert_eq!(forge.host, "github.com");
+}
+
+#[test]
+fn resolve_ssh_hostname_uses_the_executor_and_fails_closed() {
+    let mut forge = FakeForge::default();
+    forge.respond(
+        "ssh -G github-tenkaha",
+        "host github-tenkaha\nuser git\nhostname github.com\nport 22\n",
+    );
+    assert_eq!(
+        resolve_ssh_hostname("github-tenkaha", &mut forge).as_deref(),
+        Some("github.com")
+    );
+    assert_eq!(
+        resolve_ssh_hostname("gitlab.com", &mut forge).as_deref(),
+        Some("gitlab.com")
+    );
+    assert_eq!(resolve_ssh_hostname("bad host", &mut forge), None);
+    assert_eq!(resolve_ssh_hostname("alias;rm", &mut forge), None);
+
+    let mut forge = FakeForge::default();
+    forge.respond("ssh -G broken", "host broken\n");
+    assert_eq!(resolve_ssh_hostname("broken", &mut forge), None);
+}
+
+#[test]
+fn github_ssh_host_alias_maps_through_gh_without_a_repo_flag() {
+    let mut forge = FakeForge::github("head1");
+    forge.respond(
+        "git remote -v",
+        "origin\tgit@github-tenkaha:apollo-brokers/monorepo.git (fetch)\norigin\tgit@github-tenkaha:apollo-brokers/monorepo.git (push)\n",
+    );
+    forge.respond(
+        "ssh -G github-tenkaha",
+        "host github-tenkaha\nuser git\nhostname github.com\n",
+    );
+    // gh is left as in FakeForge::github: no -R flag. It already resolves the repo in a Limit
+    // checkout (`gh pr view` works against github.com there).
+    let mut model = FakeModel::replying(&[GOOD_REPLY]);
+    let (result, status) = prepare(&mut forge, &mut model, None, false);
+    let prepared = result.unwrap();
+    assert_eq!(prepared.map.forge, Forge::Github);
+    assert_eq!(prepared.map.repository, "owner/repo");
+    assert!(
+        forge
+            .calls
+            .iter()
+            .any(|call| call == "ssh -G github-tenkaha")
+    );
+    assert!(
+        forge
+            .calls
+            .iter()
+            .any(|call| call.starts_with("gh pr view 7 "))
+    );
+    assert!(!forge.calls.iter().any(|call| call.contains(" -R ")));
+    assert_eq!(status, ["mapping GitHub PR #7 with claude..."]);
 }
 
 #[test]
