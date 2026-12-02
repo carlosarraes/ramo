@@ -274,6 +274,14 @@ fn remaining_direct_bindings_and_modifier_precedence_are_exact() {
         ),
         (key(KeyCode::Char('w')), review(ReviewAction::ToggleWrap)),
         (
+            shifted(KeyCode::Char('W')),
+            review(ReviewAction::MoveSymbol(1)),
+        ),
+        (
+            shifted(KeyCode::Char('B')),
+            review(ReviewAction::MoveSymbol(-1)),
+        ),
+        (
             key(KeyCode::Char('m')),
             review(ReviewAction::ToggleHunkHeaders),
         ),

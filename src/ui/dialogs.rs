@@ -30,6 +30,7 @@ pub fn help_text(can_refresh: bool) -> String {
     let navigation: &[(&str, &str)] = &[
         ("j / k, ↑ / ↓", "previous / next line"),
         ("h / l", "focus left / right"),
+        ("W / B", "next / previous symbol on the line"),
         ("Space / f", "page down"),
         ("b", "page up"),
         ("Shift+Space", "page up"),
@@ -61,6 +62,7 @@ pub fn help_text(can_refresh: bool) -> String {
         ("e", "open file in editor"),
         ("K", "hover (language server)"),
         ("gd / gr", "go to definition / references"),
+        ("underline", "symbol gd / gr / K use"),
     ];
     let review: &[(&str, &str)] = &[
         ("/", "focus file filter"),

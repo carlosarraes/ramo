@@ -8,6 +8,7 @@ use ratatui::widgets::Widget;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::diff::model::{DiffFile, LineType, MovedLineKind};
+use crate::lsp::position::cursor_symbol_cells;
 use crate::review::geometry::{RowBounds, RowOwner, split_columns, stack_columns};
 use crate::review::row::{CellKind, ReviewCell, ReviewRow};
 use crate::review::{
@@ -507,6 +508,7 @@ fn render_stream(
             selection,
             first_line,
             view.cursor_key == Some(&bound.key),
+            view.cursor_cell,
             view.focused_side,
         );
     }
@@ -529,8 +531,15 @@ fn render_row(
     selection: Option<(SelectionPoint, SelectionPoint)>,
     first_line: usize,
     cursor: bool,
+    cursor_cell: Option<usize>,
     focused_side: ReviewSide,
 ) {
+    // Only head-version text has a symbol to ask the language server about.
+    let symbol = |focused: bool, cell: &ReviewCell| {
+        (focused && cell.new_line.is_some())
+            .then(|| cursor_symbol_cells(&cell.text(), cursor_cell))
+            .flatten()
+    };
     match row {
         ReviewRow::CompactedFile { .. } => {
             let file = file.expect("compacted rows belong to files");
@@ -623,6 +632,7 @@ fn render_row(
                         cell.text().as_str(),
                     ),
                     columns.text_cell,
+                    symbol(cursor, cell),
                 );
             }
         }
@@ -660,6 +670,7 @@ fn render_row(
                         })
                         .flatten(),
                     columns.left_text_cell,
+                    symbol(cursor && focused_side == ReviewSide::Left, left),
                 );
                 let divider = area.x.saturating_add(columns.divider_cell as u16);
                 buffer.set_stringn(divider, draw_y, "│", 1, Style::default().fg(theme.border));
@@ -689,6 +700,7 @@ fn render_row(
                         })
                         .flatten(),
                     columns.right_text_cell,
+                    symbol(cursor && focused_side == ReviewSide::Right, right),
                 );
             }
         }
@@ -948,6 +960,7 @@ fn render_cell(
     cursor: bool,
     selection: Option<std::ops::Range<usize>>,
     text_cell: usize,
+    symbol: Option<std::ops::Range<usize>>,
 ) {
     let kind = semantic_kind(cell);
     let row_style = theme.row_style(kind);
@@ -1016,6 +1029,23 @@ fn render_cell(
                     1,
                 ),
                 Style::default().bg(theme.accent_muted),
+            );
+        }
+    }
+    if let Some(symbol) = symbol {
+        // `symbol` is relative to the code text; clip it to the slice this line shows.
+        let start = symbol.start.max(offset);
+        let end = symbol.end.min(offset.saturating_add(code_width));
+        if start < end {
+            buffer.set_style(
+                Rect::new(
+                    x.saturating_add(gutter as u16)
+                        .saturating_add(start.saturating_sub(offset) as u16),
+                    y,
+                    end.saturating_sub(start) as u16,
+                    1,
+                ),
+                Style::default().add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
             );
         }
     }

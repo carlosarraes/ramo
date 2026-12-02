@@ -973,3 +973,136 @@ fn a_rejected_model_stays_readable_on_the_failed_card() {
     assert!(frame.contains("--list-models"), "{frame}");
     assert!(frame.contains("model"), "{frame}");
 }
+
+/// One removed line paired with one added line, in a file with no syntax highlighting so the
+/// only underline on screen is the symbol cursor.
+fn symbol_file(added: &str) -> DiffFile {
+    let mut file = file("notes.txt", FileChangeKind::Modified, 0);
+    file.language = None;
+    file.hunks[0].lines = vec![
+        DiffLine {
+            kind: LineType::Deletion,
+            content: "removed = old_call(value)".into(),
+            old_lineno: Some(1),
+            new_lineno: None,
+            moved: None,
+        },
+        DiffLine {
+            kind: LineType::Addition,
+            content: added.into(),
+            old_lineno: None,
+            new_lineno: Some(1),
+            moved: None,
+        },
+    ];
+    file
+}
+
+fn select_row(
+    controller: &mut ReviewController,
+    viewport: Viewport,
+    old: Option<u32>,
+    new: Option<u32>,
+) {
+    controller.apply(ReviewAction::JumpTop, viewport);
+    for _ in 0..8 {
+        let position = controller.snapshot(viewport).selected_position.clone();
+        if position.is_some_and(|position| position.old_line == old && position.new_line == new) {
+            return;
+        }
+        controller.apply(ReviewAction::MoveCursor(1), viewport);
+    }
+    panic!("no row with old {old:?} and new {new:?}");
+}
+
+/// The underlined cells, in reading order.
+fn underlined(buffer: &Buffer) -> String {
+    let mut text = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            let cell = &buffer[(x, y)];
+            if cell.modifier.contains(ratatui::style::Modifier::UNDERLINED) {
+                text.push_str(cell.symbol());
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn the_cursor_row_underlines_the_symbol_gd_uses_but_never_a_removed_line() {
+    let viewport = Viewport {
+        width: 100,
+        height: 8,
+    };
+    let mut controller = ReviewController::new(
+        vec![symbol_file("new_value = load(path)")],
+        ReviewOptions {
+            layout: LayoutMode::Stack,
+            ..ReviewOptions::default()
+        },
+    );
+    select_row(&mut controller, viewport, Some(1), None);
+    let removed = render_controller(viewport.width, viewport.height, &mut controller);
+    assert_eq!(underlined(&removed), "");
+
+    select_row(&mut controller, viewport, None, Some(1));
+    let added = render_controller(viewport.width, viewport.height, &mut controller);
+    assert_eq!(underlined(&added), "new_value");
+
+    controller.apply(ReviewAction::MoveSymbol(1), viewport);
+    let moved = render_controller(viewport.width, viewport.height, &mut controller);
+    assert_eq!(underlined(&moved), "load");
+}
+
+#[test]
+fn split_layout_underlines_only_the_focused_head_side() {
+    let viewport = Viewport {
+        width: 180,
+        height: 8,
+    };
+    let mut controller = ReviewController::new(
+        vec![symbol_file("new_value = load(path)")],
+        ReviewOptions {
+            layout: LayoutMode::Split,
+            ..ReviewOptions::default()
+        },
+    );
+    controller.apply(ReviewAction::FocusSide(ReviewSide::Left), viewport);
+    let left = render_controller(viewport.width, viewport.height, &mut controller);
+    assert_eq!(underlined(&left), "");
+
+    controller.apply(ReviewAction::FocusSide(ReviewSide::Right), viewport);
+    let right = render_controller(viewport.width, viewport.height, &mut controller);
+    assert_eq!(underlined(&right), "new_value");
+}
+
+#[test]
+fn the_symbol_underline_survives_horizontal_scroll_and_wrap() {
+    let viewport = Viewport {
+        width: 30,
+        height: 12,
+    };
+    let long = "identifier_long_enough_to_wrap_twice = load(path) + tail_value";
+    let mut controller = ReviewController::new(
+        vec![symbol_file(long)],
+        ReviewOptions {
+            layout: LayoutMode::Stack,
+            ..ReviewOptions::default()
+        },
+    );
+    select_row(&mut controller, viewport, None, Some(1));
+    controller.apply(ReviewAction::ScrollHorizontal(11), viewport);
+    let scrolled = render_controller(viewport.width, viewport.height, &mut controller);
+    let visible = underlined(&scrolled);
+    // Scrolled past `identifier_`, and wider than the code column, so clipped on both sides.
+    assert!(visible.starts_with("long_"), "{visible}");
+    assert!(
+        "identifier_long_enough_to_wrap_twice"[11..].starts_with(&visible),
+        "{visible}"
+    );
+
+    controller.apply(ReviewAction::ToggleWrap, viewport);
+    let wrapped = render_controller(viewport.width, viewport.height, &mut controller);
+    assert_eq!(underlined(&wrapped), "identifier_long_enough_to_wrap_twice");
+}

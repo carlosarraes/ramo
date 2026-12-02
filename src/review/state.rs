@@ -6,7 +6,7 @@ use crate::annotations::model::Annotation;
 use crate::core::input::LayoutMode;
 use crate::diff::model::DiffFile;
 use crate::input::sanitize_terminal_text;
-use crate::lsp::position::{CursorRefusal, HeadCursor, head_line};
+use crate::lsp::position::{CursorRefusal, HeadCursor, head_line, step_symbol};
 use crate::notes::{
     AskDraft, AskNote, AskNoteState, ClearedSessionNotes, HumanNote, HumanNoteDraft, LineRange,
     LiveNote, LiveNoteInput, NoteAnchorSide, NoteConfidence, NoteSource, NoteTarget, ReviewNote,
@@ -157,9 +157,14 @@ impl std::error::Error for InlineTargetError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewAction {
-    Scroll { delta: i32, unit: ScrollUnit },
+    Scroll {
+        delta: i32,
+        unit: ScrollUnit,
+    },
     ScrollHorizontal(i32),
     MoveCursor(i32),
+    /// Moves the column on the cursor row to the next (positive) or previous symbol.
+    MoveSymbol(i32),
     FocusSide(ReviewSide),
     JumpTop,
     JumpBottom,
@@ -381,6 +386,8 @@ pub(crate) struct ReviewRenderView<'a> {
     pub geometry: &'a ReviewGeometry,
     pub snapshot: &'a ReviewSnapshot,
     pub cursor_key: Option<&'a ReviewRowKey>,
+    /// Column on the cursor row set by a click or symbol motion, relative to the head text.
+    pub cursor_cell: Option<usize>,
     pub focused_side: ReviewSide,
 }
 
@@ -1317,6 +1324,7 @@ impl ReviewController {
                 .expect("geometry exists after ensure_geometry"),
             snapshot: &self.snapshot,
             cursor_key: self.selected_row_key.as_ref(),
+            cursor_cell: self.cursor_cell(),
             focused_side: self.focused_side,
         }
     }
@@ -1521,17 +1529,36 @@ impl ReviewController {
             .flat_map(|hunk| &hunk.lines)
             .find(|candidate| candidate.new_lineno == Some(line))
             .map_or(row_text, |candidate| candidate.content.clone());
-        let click_cell = self
-            .last_click
-            .as_ref()
-            .filter(|(clicked, _)| clicked == key)
-            .map(|(_, cell)| *cell);
+        let click_cell = self.cursor_cell();
         Ok(HeadCursor {
             path: file.path.clone(),
             line,
             content,
             click_cell,
         })
+    }
+
+    /// The stored column when it belongs to the cursor row; any other row falls back to its
+    /// first identifier.
+    fn cursor_cell(&self) -> Option<usize> {
+        self.last_click
+            .as_ref()
+            .filter(|(clicked, _)| Some(clicked) == self.selected_row_key.as_ref())
+            .map(|(_, cell)| *cell)
+    }
+
+    /// Moves the column on the cursor row to the next or previous symbol, staying put when there
+    /// is none that way or the row has no head-version code.
+    fn move_symbol(&mut self, forward: bool, viewport: Viewport) {
+        let Ok(cursor) = self.head_cursor(viewport) else {
+            return;
+        };
+        let Some(cell) = step_symbol(&cursor.content, cursor.click_cell, forward) else {
+            return;
+        };
+        if let Some(key) = self.selected_row_key.clone() {
+            self.last_click = Some((key, cell));
+        }
     }
 
     /// Moves the cursor to head line `line` of `path` when that line is a row of the current
@@ -1931,6 +1958,10 @@ impl ReviewController {
                     self.scroll_top = self.max_scroll_top();
                 }
                 self.refresh_snapshot();
+                ReviewEffect::Redraw
+            }
+            ReviewAction::MoveSymbol(delta) => {
+                self.move_symbol(delta > 0, viewport);
                 ReviewEffect::Redraw
             }
             ReviewAction::MoveHunk(delta) => {

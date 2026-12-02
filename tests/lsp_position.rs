@@ -5,8 +5,8 @@ use ramo::diff::model::{
     DiffFile, DiffLine, FileChangeKind, FileStats, Hunk, LineType, SourceSpec,
 };
 use ramo::lsp::position::{
-    CursorRefusal, HeadCursor, cell_to_char, first_identifier, head_line, lsp_position,
-    utf16_column,
+    CursorRefusal, HeadCursor, cell_to_char, cursor_symbol, first_identifier, head_line,
+    lsp_position, step_symbol, utf16_column,
 };
 use ramo::review::{
     ReviewAction, ReviewController, ReviewHit, ReviewOptions, ReviewPoint, ReviewSide, Viewport,
@@ -248,4 +248,99 @@ fn columns_count_display_cells_in_and_utf16_units_out() {
         click_cell: Some(3),
     };
     assert_eq!(lsp_position(&cursor).character, 3);
+}
+
+/// The text of the symbol `gd` would ask about on the cursor row.
+fn current_symbol(controller: &mut ReviewController) -> String {
+    let cursor = controller.head_cursor(VIEW).unwrap();
+    let range = cursor_symbol(&cursor.content, cursor.click_cell).unwrap();
+    cursor
+        .content
+        .chars()
+        .skip(range.start)
+        .take(range.len())
+        .collect()
+}
+
+#[test]
+fn shift_w_and_b_step_through_the_symbols_of_the_cursor_line() {
+    let mut controller = controller(LayoutMode::Stack);
+    select(&mut controller, None, Some(11));
+    assert_eq!(current_symbol(&mut controller), "new_value");
+
+    controller.apply(ReviewAction::MoveSymbol(1), VIEW);
+    assert_eq!(current_symbol(&mut controller), "load");
+    let position = lsp_position(&controller.head_cursor(VIEW).unwrap());
+    assert_eq!((position.line, position.character), (10, 16));
+
+    controller.apply(ReviewAction::MoveSymbol(-1), VIEW);
+    assert_eq!(current_symbol(&mut controller), "new_value");
+    assert_eq!(
+        lsp_position(&controller.head_cursor(VIEW).unwrap()).character,
+        4
+    );
+}
+
+#[test]
+fn symbol_motion_stays_put_at_either_end_of_the_line() {
+    let mut controller = controller(LayoutMode::Stack);
+    select(&mut controller, None, Some(11));
+    controller.apply(ReviewAction::MoveSymbol(-1), VIEW);
+    assert_eq!(current_symbol(&mut controller), "new_value");
+
+    for _ in 0..4 {
+        controller.apply(ReviewAction::MoveSymbol(1), VIEW);
+    }
+    assert_eq!(current_symbol(&mut controller), "path");
+}
+
+#[test]
+fn moving_to_another_row_drops_the_symbol_column() {
+    let mut controller = controller(LayoutMode::Stack);
+    select(&mut controller, None, Some(11));
+    controller.apply(ReviewAction::MoveSymbol(1), VIEW);
+    controller.apply(ReviewAction::MoveCursor(1), VIEW);
+    let cursor = controller.head_cursor(VIEW).unwrap();
+    assert_eq!(cursor.click_cell, None);
+    assert_eq!(current_symbol(&mut controller), "print");
+}
+
+#[test]
+fn symbol_motion_on_a_removed_line_does_nothing() {
+    let mut controller = controller(LayoutMode::Stack);
+    select(&mut controller, Some(11), None);
+    controller.apply(ReviewAction::MoveSymbol(1), VIEW);
+    assert_eq!(
+        controller.head_cursor(VIEW),
+        Err(CursorRefusal::RemovedLine)
+    );
+}
+
+#[test]
+fn the_cursor_symbol_follows_a_click_and_is_empty_off_identifiers() {
+    let line = "    new_value = load(path)";
+    assert_eq!(cursor_symbol(line, None), Some(4..13));
+    // Inside `load`, on the space before it, and on the parenthesis after it.
+    assert_eq!(cursor_symbol(line, Some(18)), Some(16..20));
+    assert_eq!(cursor_symbol(line, Some(15)), None);
+    assert_eq!(cursor_symbol(line, Some(20)), None);
+    assert_eq!(cursor_symbol(line, Some(99)), None);
+    // A clicked keyword is still the word under the click.
+    assert_eq!(cursor_symbol("def load(path):", Some(1)), Some(0..3));
+}
+
+#[test]
+fn step_symbol_skips_keywords_unless_the_line_has_only_keywords() {
+    let line = "def load(path):";
+    assert_eq!(step_symbol(line, None, true), Some(9));
+    assert_eq!(step_symbol(line, None, false), None);
+    // From a click inside `load`, back has nothing but the keyword before it.
+    assert_eq!(step_symbol(line, Some(5), false), None);
+    // From the space between `=` and `load`, either way finds the neighbours.
+    assert_eq!(step_symbol("a = load", Some(3), true), Some(4));
+    assert_eq!(step_symbol("a = load", Some(3), false), Some(0));
+    assert_eq!(step_symbol("else return", None, true), Some(5));
+    assert_eq!(step_symbol("  {}", None, true), None);
+    // Tabs are two cells wide, as the review draws them.
+    assert_eq!(step_symbol("\tprint(value)", None, true), Some(8));
 }

@@ -347,6 +347,7 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 |---|---|
 | `j` / `k`, Up/Down | Move to the previous/next diff row |
 | `h` / `l` | Focus the left/right side in split layout |
+| `W` / `B` | Move to the next/previous symbol on the cursor line. The underlined identifier on the cursor line is the symbol `gd`, `gr` and `K` use; a click sets it too, and moving to another line starts again at that line's first identifier |
 | Left/Right | Scroll code horizontally; Shift moves faster |
 | `Space` / `f`, `b` | Page down/up |
 | `d` / `u`, `Ctrl-d` / `Ctrl-u` | Half-page down/up |

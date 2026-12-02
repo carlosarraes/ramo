@@ -1,5 +1,7 @@
 //! Turning the review cursor into an LSP position in the head (new) version of a file.
 
+use std::ops::Range;
+
 use unicode_width::UnicodeWidthChar;
 
 /// The head-side source line under the review cursor.
@@ -140,31 +142,48 @@ fn is_identifier_continue(character: char) -> bool {
     character.is_alphanumeric() || character == '_' || character == '$'
 }
 
-/// Character index of the first identifier on the line, using `[\p{Alpha}_$][\p{Alnum}_$]*` at a
-/// word boundary. Keywords are skipped; a line of nothing but keywords falls back to the first.
-pub fn first_identifier(content: &str) -> Option<usize> {
+/// Character ranges of every identifier-shaped word on the line: `[\p{Alpha}_$][\p{Alnum}_$]*`
+/// starting at a word boundary. Keywords are included.
+fn words(content: &str) -> Vec<Range<usize>> {
     let characters: Vec<char> = content.chars().collect();
-    let mut first_keyword = None;
+    let mut words = Vec::new();
     let mut index = 0;
     while index < characters.len() {
-        let character = characters[index];
         let boundary = index == 0 || !is_identifier_continue(characters[index - 1]);
-        if boundary && is_identifier_start(character) {
+        if boundary && is_identifier_start(characters[index]) {
             let end = characters[index..]
                 .iter()
                 .position(|character| !is_identifier_continue(*character))
                 .map_or(characters.len(), |offset| index + offset);
-            let word: String = characters[index..end].iter().collect();
-            if !KEYWORDS.contains(&word.as_str()) {
-                return Some(index);
-            }
-            first_keyword.get_or_insert(index);
+            words.push(index..end);
             index = end;
         } else {
             index += 1;
         }
     }
-    first_keyword
+    words
+}
+
+/// Character ranges of the symbols on the line, in order. Keywords are skipped unless the line
+/// has nothing but keywords, in which case they count.
+pub fn symbols(content: &str) -> Vec<Range<usize>> {
+    let characters: Vec<char> = content.chars().collect();
+    let all = words(content);
+    let named: Vec<Range<usize>> = all
+        .iter()
+        .filter(|word| {
+            let text: String = characters[(*word).clone()].iter().collect();
+            !KEYWORDS.contains(&text.as_str())
+        })
+        .cloned()
+        .collect();
+    if named.is_empty() { all } else { named }
+}
+
+/// Character index of the first identifier on the line, using `[\p{Alpha}_$][\p{Alnum}_$]*` at a
+/// word boundary. Keywords are skipped; a line of nothing but keywords falls back to the first.
+pub fn first_identifier(content: &str) -> Option<usize> {
+    symbols(content).first().map(|symbol| symbol.start)
 }
 
 /// Width of one source character as the review renders it: a tab is two cells.
@@ -191,6 +210,63 @@ pub fn cell_to_char(content: &str, cell: usize) -> usize {
         start = end;
     }
     last
+}
+
+/// Display cell where character `char_index` starts, counting tabs as two cells.
+pub fn char_to_cell(content: &str, char_index: usize) -> usize {
+    content.chars().take(char_index).map(display_width).sum()
+}
+
+/// The word containing the character drawn at display `cell`, if the cell is inside the text.
+fn word_at_cell(content: &str, cell: usize) -> Option<Range<usize>> {
+    if cell >= char_to_cell(content, usize::MAX) {
+        return None;
+    }
+    let character = cell_to_char(content, cell);
+    words(content)
+        .into_iter()
+        .find(|word| word.contains(&character))
+}
+
+/// Character range of the symbol a language-server query on this line uses. With a column set,
+/// that is the word under it, or nothing when the column is on whitespace or punctuation;
+/// without one, the first identifier.
+pub fn cursor_symbol(content: &str, cell: Option<usize>) -> Option<Range<usize>> {
+    match cell {
+        Some(cell) => word_at_cell(content, cell),
+        None => symbols(content).into_iter().next(),
+    }
+}
+
+/// Display cell range of [`cursor_symbol`], for painting it.
+pub fn cursor_symbol_cells(content: &str, cell: Option<usize>) -> Option<Range<usize>> {
+    cursor_symbol(content, cell)
+        .map(|symbol| char_to_cell(content, symbol.start)..char_to_cell(content, symbol.end))
+}
+
+/// The display cell of the next (`forward`) or previous symbol after the one at `cell`, or the
+/// first identifier when no column is set. `None` when there is no symbol in that direction.
+pub fn step_symbol(content: &str, cell: Option<usize>, forward: bool) -> Option<usize> {
+    let symbols = symbols(content);
+    let anchor = match cell {
+        Some(cell) => word_at_cell(content, cell).map_or_else(
+            || {
+                if cell >= char_to_cell(content, usize::MAX) {
+                    content.chars().count()
+                } else {
+                    cell_to_char(content, cell)
+                }
+            },
+            |word| word.start,
+        ),
+        None => symbols.first()?.start,
+    };
+    let target = if forward {
+        symbols.iter().find(|symbol| symbol.start > anchor)
+    } else {
+        symbols.iter().rev().find(|symbol| symbol.start < anchor)
+    }?;
+    Some(char_to_cell(content, target.start))
 }
 
 /// LSP positions count UTF-16 code units by default.

@@ -368,6 +368,8 @@ fn map_normal(event: KeyEvent) -> Option<AppAction> {
         KeyCode::Up | KeyCode::Char('k') => review(ReviewAction::MoveCursor(-1)),
         KeyCode::Char('h') => review(ReviewAction::FocusSide(ReviewSide::Left)),
         KeyCode::Char('l') => review(ReviewAction::FocusSide(ReviewSide::Right)),
+        KeyCode::Char('W') => review(ReviewAction::MoveSymbol(1)),
+        KeyCode::Char('B') => review(ReviewAction::MoveSymbol(-1)),
         KeyCode::Left => review(ReviewAction::ScrollHorizontal(
             if event.modifiers.contains(KeyModifiers::SHIFT) {
                 -8
@@ -584,6 +586,7 @@ fn pager_action(action: &AppAction) -> bool {
             ReviewAction::Scroll { .. }
                 | ReviewAction::ScrollHorizontal(_)
                 | ReviewAction::MoveCursor(_)
+                | ReviewAction::MoveSymbol(_)
                 | ReviewAction::FocusSide(_)
                 | ReviewAction::JumpTop
                 | ReviewAction::JumpBottom
