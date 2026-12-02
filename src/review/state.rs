@@ -1114,6 +1114,16 @@ impl ReviewController {
         Ok(Some(remote_target))
     }
 
+    /// The lines Ask would anchor on for `selection`, or for the cursor row when there is none.
+    pub fn target_at(
+        &mut self,
+        selection: Option<(SelectionPoint, SelectionPoint)>,
+        viewport: Viewport,
+    ) -> Option<NoteTarget> {
+        self.ensure_geometry(viewport);
+        self.note_target_for_selection(selection)
+    }
+
     fn note_target_for_selection(
         &self,
         selection: Option<(SelectionPoint, SelectionPoint)>,

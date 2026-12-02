@@ -449,6 +449,9 @@ struct ChatPaneState {
     /// Set when a transcript was restored that pi cannot resume: the next prompt has to carry the
     /// thread itself, because the model has no memory of it.
     replay: bool,
+    /// Set when the restored thread was about an earlier head of this pull request; sent with the
+    /// replay so the model knows the code it discussed may have changed.
+    head_moved: Option<String>,
     /// Transcript lines held back from the bottom. Reset whenever the conversation moves, so
     /// reading history never leaves the pane stuck away from the newest reply.
     scroll: usize,
@@ -473,6 +476,7 @@ impl ChatPaneState {
             jobs: HashMap::new(),
             sent: crate::chat::ChatSent::default(),
             replay: false,
+            head_moved: None,
             scroll: 0,
         }
     }
@@ -2157,6 +2161,7 @@ impl App {
                 // Only a dispatched turn consumes the delta; a refusal must leave it to resend.
                 self.chat.sent = next_sent;
                 self.chat.replay = false;
+                self.chat.head_moved = None;
                 self.chat_dirty = true;
             }
             Err(busy) => {
@@ -2168,16 +2173,66 @@ impl App {
     /// Identifies the conversation. Every local diff used to seed the literal string "local",
     /// which gave every review on the machine one shared pi session; scoping by directory keeps
     /// unrelated repositories apart.
+    ///
+    /// A pull request is keyed on its head as well, so a force-push or new commit starts a fresh pi
+    /// session instead of resuming one that discussed code which no longer exists.
     fn chat_seed(&self) -> String {
-        self.remote_review.as_ref().map_or_else(
-            || {
-                self.project_root.as_ref().map_or_else(
-                    || "local".to_owned(),
-                    |root| format!("local:{}", root.display()),
-                )
-            },
-            |session| format!("{}#{}", session.context.repository, session.context.number),
+        if let Some((repository, number, head)) = self.pull_request_identity() {
+            return format!("{repository}#{number}@{head}");
+        }
+        self.project_root.as_ref().map_or_else(
+            || "local".to_owned(),
+            |root| format!("local:{}", root.display()),
         )
+    }
+
+    /// Repository, number and head sha of the pull request under review. The head comes from the
+    /// remote review when it captured one, else from the `ramo map` session's map.
+    fn pull_request_identity(&self) -> Option<(String, u64, String)> {
+        let map = self
+            .chapter_session
+            .as_ref()
+            .map(|state| &state.session.map);
+        if let Some(session) = &self.remote_review {
+            let context = &session.context;
+            let head = Some(context.captured_revision.trim())
+                .filter(|head| !head.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    map.filter(|map| map.pull_request == context.number)
+                        .map(|map| map.head_sha.clone())
+                })
+                .unwrap_or_default();
+            return Some((context.repository.clone(), context.number, head));
+        }
+        map.map(|map| {
+            (
+                map.repository.clone(),
+                map.pull_request,
+                map.head_sha.clone(),
+            )
+        })
+    }
+
+    /// `<stem>.chat.json` beside the map cache, when this review has a cached map.
+    fn chat_sidecar_path(&self) -> Option<PathBuf> {
+        if let Some(state) = &self.chapter_session {
+            let map = &state.session.map;
+            return state
+                .session
+                .cache
+                .as_ref()
+                .map(|cache| cache.chat_path(&map.repository, map.pull_request, &map.head_sha));
+        }
+        let (repository, number, head) = self.pull_request_identity()?;
+        if head.is_empty() {
+            return None;
+        }
+        let cache = crate::pr_map::cache::MapCache::discover()?;
+        cache
+            .map_path(&repository, number, &head)
+            .exists()
+            .then(|| cache.chat_path(&repository, number, &head))
     }
 
     /// Attaches on-disk history. Called once the pull request is known, because that is what the
@@ -2191,13 +2246,14 @@ impl App {
         let Some(project) = self.project_root.clone() else {
             return;
         };
+        let seed = self.chat_seed();
         let key = ramo_core::chat::ConversationKey {
             project: project.display().to_string(),
-            identity: self.chat_seed(),
+            identity: seed.clone(),
             version: crate::chat::store::CHAT_STORE_VERSION,
         };
         if let Some(stored) = store.load(&key) {
-            let session_id = crate::chat::new_session_id(&self.chat_seed());
+            let session_id = crate::chat::new_session_id(&seed);
             let resumable = stored.session_id == session_id
                 && crate::chat::session::session_exists(agent_sessions, &project, &session_id);
             let count = stored.turns.len();
@@ -2211,6 +2267,28 @@ impl App {
                     "Restored {count} messages; pi's session is gone, so the model is re-reading the thread"
                 ));
             }
+        } else if let Some((repository, number, head)) = self.pull_request_identity()
+            && let Some(previous) =
+                store.latest_for_pull_request(&key, &format!("{repository}#{number}"))
+        {
+            // The old pi session discussed code that has since changed, so it is never resumed:
+            // the thread is replayed into a session minted for the new head instead.
+            let previous_head = previous
+                .key
+                .identity
+                .rsplit_once('@')
+                .map(|(_, head)| head.to_owned());
+            let count = previous.turns.len();
+            self.chat.turns = previous.turns;
+            self.chat.session_id = Some(crate::chat::new_session_id(&seed));
+            self.chat.replay = true;
+            self.chat.head_moved = Some(crate::chat::head_moved_note(
+                previous_head.as_deref(),
+                &head,
+            ));
+            self.toast = Some(format!(
+                "Restored {count} messages; the PR head moved, so the model is re-reading the thread"
+            ));
         }
         self.chat_key = Some(key);
         self.chat_store = Some(store);
@@ -2220,6 +2298,7 @@ impl App {
         if !self.chat_dirty {
             return;
         }
+        let sidecar = self.chat_sidecar_path();
         let (Some(store), Some(key), Some(session_id)) = (
             self.chat_store.as_ref(),
             self.chat_key.as_ref(),
@@ -2228,8 +2307,20 @@ impl App {
             return;
         };
         // A failure here costs history, never the review in progress.
-        if let Err(error) = store.save(key, session_id, &self.chat.turns) {
-            self.toast = Some(format!("Could not save the conversation: {error}"));
+        let mut failure = store
+            .save(key, session_id, &self.chat.turns)
+            .err()
+            .map(|error| format!("Could not save the conversation: {error}"));
+        if let Some(path) = sidecar
+            && let Err(error) =
+                crate::chat::store::write_sidecar(&path, key, session_id, &self.chat.turns)
+        {
+            failure.get_or_insert(format!(
+                "Could not save the conversation beside the map: {error}"
+            ));
+        }
+        if failure.is_some() {
+            self.toast = failure;
         }
         self.chat_dirty = false;
     }
@@ -2256,7 +2347,18 @@ impl App {
                 .iter()
                 .filter_map(|ask| match &ask.state {
                     crate::notes::AskNoteState::Answered(answer) => {
-                        Some((ask.id.clone(), ask.question.clone(), answer.clone()))
+                        let path = self
+                            .review_controller
+                            .files()
+                            .iter()
+                            .find(|file| file.id == ask.target.file_id)
+                            .map_or_else(|| ask.target.file_id.clone(), |file| file.path.clone());
+                        Some(crate::chat::AskEntry {
+                            id: ask.id.clone(),
+                            anchor: crate::chat::ask_anchor(&path, &ask.target),
+                            question: ask.question.clone(),
+                            answer: answer.clone(),
+                        })
                     }
                     _ => None,
                 })
@@ -2281,7 +2383,39 @@ impl App {
                 .find(|file| file.id == id)
                 .map(|file| file.path.clone())
         });
+        // The same lines Ask would anchor on: the drag selection, else the cursor row's hunk.
+        let current_hunk = self
+            .review_controller
+            .target_at(self.review_selection, viewport)
+            .and_then(|target| {
+                let file = self
+                    .review_controller
+                    .files()
+                    .iter()
+                    .find(|file| file.id == target.file_id)?;
+                crate::ask::target_excerpt(file, &target)
+            });
+        let (map, current_chapter) = self.chapter_session.as_ref().map_or((None, None), |state| {
+            let reviewed = self
+                .review_map
+                .as_ref()
+                .map(ReviewMapController::reviewed_chapters)
+                .unwrap_or_default();
+            let active = state
+                .active
+                .as_deref()
+                .and_then(|id| state.session.map.chapter(id))
+                .map(crate::chat::render_chapter);
+            (
+                crate::chat::render_map(&state.session.map, &reviewed),
+                active,
+            )
+        });
         crate::chat::ChatContext {
+            head_moved: self.chat.head_moved.clone(),
+            map,
+            current_chapter,
+            current_hunk,
             pull_request: self.remote_review.as_ref().map(|session| {
                 format!(
                     "PR #{} · {}\n{}",
@@ -2837,6 +2971,8 @@ impl App {
             tools: crate::ask::PiTools::None,
             session: crate::ask::PiSession::Ephemeral,
             env: Vec::new(),
+            no_mcp: false,
+            no_extensions: false,
         };
         let job = (self.ask_runner)(request);
         match self.ask_runtime.start(job) {

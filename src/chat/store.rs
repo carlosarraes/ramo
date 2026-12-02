@@ -69,21 +69,45 @@ impl ChatStore {
         let bytes = std::fs::read(&path).ok()?;
         match serde_json::from_slice::<StoredConversation>(&bytes) {
             Ok(entry) if entry.version == CHAT_STORE_VERSION && entry.key == *key => {
-                let mut entry = entry;
-                // A restored turn can never be resolved: its worker died with the last process, so
-                // leaving it Pending would spin "thinking…" forever with nothing to answer it.
-                for turn in &mut entry.turns {
-                    if turn.state == ChatState::Pending {
-                        turn.state = ChatState::Failed(INTERRUPTED.into());
-                    }
-                }
-                Some(entry)
+                Some(settle_pending(entry))
             }
             _ => {
                 let _ = std::fs::remove_file(&path);
                 None
             }
         }
+    }
+
+    /// The most recently used conversation about the same pull request at a different head:
+    /// `pull_request` is `owner/repo#482`, matched both bare (saved before heads were part of the
+    /// identity) and as `owner/repo#482@<sha>`. Only entries for `current.project` and the current
+    /// store version count, and a conversation with no turns is not worth restoring.
+    pub fn latest_for_pull_request(
+        &self,
+        current: &ConversationKey,
+        pull_request: &str,
+    ) -> Option<StoredConversation> {
+        let prefix = format!("{pull_request}@");
+        std::fs::read_dir(&self.directory)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_ENTRY_BYTES))
+            .filter_map(|path| {
+                serde_json::from_slice::<StoredConversation>(&std::fs::read(path).ok()?).ok()
+            })
+            .filter(|entry| {
+                let identity = &entry.key.identity;
+                entry.version == CHAT_STORE_VERSION
+                    && entry.key.version == CHAT_STORE_VERSION
+                    && entry.key.project == current.project
+                    && *identity != current.identity
+                    && (identity == pull_request || identity.starts_with(&prefix))
+                    && !entry.turns.is_empty()
+            })
+            .max_by_key(|entry| entry.last_accessed_at)
+            .map(settle_pending)
     }
 
     pub fn save(
@@ -95,25 +119,7 @@ impl ChatStore {
         create_private_directory(&self.directory)?;
         let now = unix_seconds();
         let created_at = self.load(key).map_or(now, |previous| previous.created_at);
-        let entry = StoredConversation {
-            version: CHAT_STORE_VERSION,
-            key: key.clone(),
-            session_id: session_id.to_owned(),
-            created_at,
-            last_accessed_at: now,
-            // A turn still in flight is written as interrupted, never as pending.
-            turns: turns
-                .iter()
-                .map(|turn| match turn.state {
-                    ChatState::Pending => ChatTurn {
-                        question: turn.question.clone(),
-                        state: ChatState::Failed(INTERRUPTED.into()),
-                    },
-                    _ => turn.clone(),
-                })
-                .collect(),
-        };
-        let bytes = serde_json::to_vec(&entry)?;
+        let bytes = serde_json::to_vec(&entry(key, session_id, turns, created_at, now))?;
         atomic_write(&self.entry_path(key), &bytes)?;
         self.evict();
         Ok(())
@@ -151,6 +157,61 @@ impl ChatStore {
 }
 
 pub const INTERRUPTED: &str = "interrupted — ramo closed before the reply arrived";
+
+/// Writes the conversation to `path` (the map cache's `<stem>.chat.json`) with the same atomic,
+/// owner-only write as the store. It is a copy for whoever looks at the map cache; the store stays
+/// the source ramo restores from.
+pub fn write_sidecar(
+    path: &Path,
+    key: &ConversationKey,
+    session_id: &str,
+    turns: &[ChatTurn],
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let now = unix_seconds();
+    let bytes = serde_json::to_vec_pretty(&entry(key, session_id, turns, now, now))?;
+    atomic_write(path, &bytes)
+}
+
+fn entry(
+    key: &ConversationKey,
+    session_id: &str,
+    turns: &[ChatTurn],
+    created_at: u64,
+    last_accessed_at: u64,
+) -> StoredConversation {
+    StoredConversation {
+        version: CHAT_STORE_VERSION,
+        key: key.clone(),
+        session_id: session_id.to_owned(),
+        created_at,
+        last_accessed_at,
+        // A turn still in flight is written as interrupted, never as pending.
+        turns: turns
+            .iter()
+            .map(|turn| match turn.state {
+                ChatState::Pending => ChatTurn {
+                    question: turn.question.clone(),
+                    state: ChatState::Failed(INTERRUPTED.into()),
+                },
+                _ => turn.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// A restored turn can never be resolved: its worker died with the last process, so leaving it
+/// Pending would spin "thinking…" forever with nothing to answer it.
+fn settle_pending(mut entry: StoredConversation) -> StoredConversation {
+    for turn in &mut entry.turns {
+        if turn.state == ChatState::Pending {
+            turn.state = ChatState::Failed(INTERRUPTED.into());
+        }
+    }
+    entry
+}
 
 fn create_private_directory(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;

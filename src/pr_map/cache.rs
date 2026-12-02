@@ -49,6 +49,12 @@ impl MapCache {
         ))
     }
 
+    /// The chat conversation for this map, kept beside it so the two can be found together.
+    pub fn chat_path(&self, repository: &str, number: u64, head_sha: &str) -> PathBuf {
+        self.directory
+            .join(format!("{}.chat.json", stem(repository, number, head_sha)))
+    }
+
     /// A missing, unreadable or older-schema file is a miss, never an error.
     pub fn load_map(&self, repository: &str, number: u64, head_sha: &str) -> Option<PrMap> {
         let text = fs::read_to_string(self.map_path(repository, number, head_sha)).ok()?;

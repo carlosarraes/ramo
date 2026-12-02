@@ -404,10 +404,12 @@ Press `a` again anywhere inside a question's lines — or on its answer card, af
 **This is the one part of Ramo that sends your code off this machine, and it is off by default.** Enabling it means your question, the file path, and the anchored diff hunk are sent to the configured remote provider through the `pi` CLI. Ramo never sends the rest of the repository, other files, your environment, or credentials, and it never reads or handles API keys — `pi` owns `~/.pi/agent/auth.json`. Ramo runs `pi` with `--no-tools --no-session`, so nothing executes on your machine and no transcript is stored. Follow-ups keep that guarantee: each call is still a fresh, stateless `pi -p`, and the conversation is replayed from Ramo's own in-memory cards rather than from a session file on disk. ### Chat about the pull request
 
 Press `C` to open chat. It carries the pull request, the Linear ticket when one was opened, the
-file you are reading, **and the review you are writing** — your inline notes, the answers Ask has
-given you, and your overall comment. Only what changed since your last question is resent, so a
-long review does not resend itself every turn. pi's `read` tool lets the model follow code beyond
-the diff. It is read-only by construction: no write, no edit, no shell.
+Review Map outline and open chapter under `ramo map`, the file you are reading and the hunk or
+selection under the cursor, **and the review you are writing** — your inline notes, the questions
+you put to Ask with their file, lines and answers, and your overall comment. Only what changed
+since your last question is resent, so a long review does not resend itself every turn; the full
+diff is never sent. pi's `read` tool lets the model follow code beyond the diff. It is read-only by
+construction: no write, no edit, no shell, and no MCP servers or pi extensions.
 
 Chat is full screen by default. For the older pane beside the diff:
 
@@ -426,7 +428,10 @@ resumes pi's session, so a follow-up still builds on what came before. Ramo keep
 under its own state directory, capped at the 50 most recently used conversations. pi scopes its
 sessions by directory, so the same PR reviewed from two worktrees is two conversations. If pi's
 session is gone — pruned, upgraded away, or deleted by you — ramo says so and replays the thread
-into the next question rather than pretending the model still remembers it.
+into the next question rather than pretending the model still remembers it. A pull request's
+conversation is tied to its head commit: after a push, ramo starts a fresh pi session and replays
+the earlier thread with a note that the head moved. When a Review Map is cached, a copy of the
+conversation is also written beside it as `~/.cache/ramo/maps/<map>.chat.json` (owner-only).
 
 Because chat now carries your notes and Ask answers, enabling it sends those to the provider too,
 alongside the code. Chat is off by default:
@@ -434,7 +439,8 @@ alongside the code. Chat is off by default:
 ```toml
 [chat]
 enabled = true
-model = "gpt-5.6-luna"
+provider = "opencode-go"
+model = "deepseek-v4.1-flash"
 ```
 
 The Review Map is computed locally and uses no AI provider.
@@ -444,9 +450,9 @@ Turn it on deliberately:
 ```toml
 [ask]
 enabled = true
-provider = "openai-codex"
-model = "gpt-5.6-luna"
-effort = "max"
+provider = "opencode-go"
+model = "deepseek-v4.1-flash"
+effort = "high"
 timeout_secs = 180
 ```
 

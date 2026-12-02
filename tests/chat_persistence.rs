@@ -245,11 +245,15 @@ mod restored_into_the_app {
     }
 
     fn stored(store: &ChatStore, project: &std::path::Path, session_id: &str) {
+        stored_as(store, project, "owner/repo#482@abc", session_id);
+    }
+
+    fn stored_as(store: &ChatStore, project: &std::path::Path, identity: &str, session_id: &str) {
         store
             .save(
                 &ConversationKey {
                     project: project.display().to_string(),
-                    identity: "owner/repo#482".into(),
+                    identity: identity.into(),
                     version: CHAT_STORE_VERSION,
                 },
                 session_id,
@@ -269,7 +273,7 @@ mod restored_into_the_app {
         let project = temp.path().join("projs/ramo");
         let sessions = temp.path().join("sessions");
         let store = ChatStore::with_directory(temp.path().join("chat"));
-        let session_id = ramo::chat::new_session_id("owner/repo#482");
+        let session_id = ramo::chat::new_session_id("owner/repo#482@abc");
         stored(&store, &project, &session_id);
 
         // Make pi's session look alive, so this test is only about the header.
@@ -304,7 +308,7 @@ mod restored_into_the_app {
         stored(
             &store,
             &project,
-            &ramo::chat::new_session_id("owner/repo#482"),
+            &ramo::chat::new_session_id("owner/repo#482@abc"),
         );
 
         let (mut app, seen) = app_restored_from(store, &sessions, &project);
@@ -322,5 +326,158 @@ mod restored_into_the_app {
             requests[0].prompt
         );
         assert!(requests[0].prompt.contains("because it retries"));
+    }
+
+    #[test]
+    fn a_new_head_is_a_new_conversation_key_and_a_new_pi_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("projs/ramo");
+        let sessions = temp.path().join("sessions");
+        let store = ChatStore::with_directory(temp.path().join("chat"));
+        // A live pi session for the old head must not be resumed for the new one.
+        let old_session = ramo::chat::new_session_id("owner/repo#482@old");
+        stored_as(&store, &project, "owner/repo#482@old", &old_session);
+        let directory = ramo::chat::session::project_session_dir(&sessions, &project);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(format!("t_{old_session}.jsonl")), "{}").unwrap();
+
+        let (mut app, seen) = app_restored_from(store, &sessions, &project);
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.contains("head moved")),
+            "{:?}",
+            app.toast
+        );
+        ask(&mut app, "still true?");
+
+        let requests = seen.lock().unwrap();
+        let prompt = &requests[0].prompt;
+        assert!(prompt.contains("HEAD MOVED"), "{prompt}");
+        assert!(prompt.contains("old"), "{prompt}");
+        assert!(prompt.contains("PREVIOUS CONVERSATION"), "{prompt}");
+        assert!(prompt.contains("because it retries"), "{prompt}");
+        assert_eq!(
+            requests[0].session,
+            ramo::ask::PiSession::Id(ramo::chat::new_session_id("owner/repo#482@abc"))
+        );
+        assert_ne!(
+            ramo_core::chat::conversation_key(&ConversationKey {
+                project: "/p".into(),
+                identity: "owner/repo#482@old".into(),
+                version: CHAT_STORE_VERSION,
+            }),
+            ramo_core::chat::conversation_key(&ConversationKey {
+                project: "/p".into(),
+                identity: "owner/repo#482@abc".into(),
+                version: CHAT_STORE_VERSION,
+            })
+        );
+        drop(requests);
+
+        // The note is a one-off: the next turn rides the new session.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.poll_chat_for_tests() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for character in "and?".chars() {
+            app.handle_ui_key(
+                KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE),
+                VIEW,
+            );
+        }
+        app.handle_ui_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), VIEW);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            !requests[1].prompt.contains("HEAD MOVED"),
+            "{}",
+            requests[1].prompt
+        );
+    }
+
+    #[test]
+    fn a_conversation_from_before_heads_were_keyed_is_carried_forward() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("projs/ramo");
+        let store = ChatStore::with_directory(temp.path().join("chat"));
+        stored_as(&store, &project, "owner/repo#482", "ramo-legacy");
+
+        let (mut app, seen) = app_restored_from(store, &temp.path().join("sessions"), &project);
+        ask(&mut app, "still true?");
+        let prompt = &seen.lock().unwrap()[0].prompt;
+        assert!(
+            prompt.contains(
+                "HEAD MOVED\nThis conversation began when the pull request head was an earlier head"
+            ),
+            "{prompt}"
+        );
+    }
+}
+
+#[test]
+fn the_latest_conversation_for_another_head_of_the_same_pull_request_is_found() {
+    let (_temp, store) = store();
+    let current = key("/p", "owner/repo#482@new");
+    let answered = [turn("q", ChatState::Answered("a".into()))];
+    store
+        .save(&key("/p", "owner/repo#482@one"), "s1", &answered)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    store
+        .save(&key("/p", "owner/repo#482@two"), "s2", &answered)
+        .unwrap();
+    // Neither a different pull request, a different worktree, nor the current key itself counts.
+    store
+        .save(&key("/p", "owner/repo#4821@x"), "s3", &answered)
+        .unwrap();
+    store
+        .save(&key("/other", "owner/repo#482@x"), "s4", &answered)
+        .unwrap();
+    store.save(&current, "s5", &answered).unwrap();
+
+    let found = store
+        .latest_for_pull_request(&current, "owner/repo#482")
+        .expect("previous head");
+    assert_eq!(found.key.identity, "owner/repo#482@two");
+    assert!(
+        store
+            .latest_for_pull_request(&key("/p", "owner/repo#9@a"), "owner/repo#9")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_sidecar_is_written_owner_only_beside_the_map() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = ramo::pr_map::cache::MapCache::new(temp.path().join("maps"));
+    let path = cache.chat_path("owner/repo", 482, "abc");
+    assert_eq!(
+        path.file_name().unwrap().to_string_lossy(),
+        cache
+            .map_path("owner/repo", 482, "abc")
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            + ".chat.json"
+    );
+    let key = key("/p", "owner/repo#482@abc");
+    ramo::chat::store::write_sidecar(
+        &path,
+        &key,
+        "ramo-abc",
+        &[turn("q", ChatState::Answered("a".into()))],
+    )
+    .unwrap();
+
+    let stored: ramo::chat::store::StoredConversation =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored.key, key);
+    assert_eq!(stored.turns[0].question, "q");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

@@ -84,6 +84,36 @@ pub fn compose_prompt(
     prompt
 }
 
+/// The lines a target points at, as Ask would send them: its location, the SELECTED lines and the
+/// windowed HUNK, under the same caps as an Ask prompt. `None` when the target covers no diff
+/// lines, so a caller can omit the section rather than send an empty one.
+pub fn target_excerpt(file: &DiffFile, target: &NoteTarget) -> Option<String> {
+    let selected = target_diff_context(file, target);
+    let hunk = target
+        .hunk_index
+        .and_then(|index| file.hunks.get(index))
+        .map(|hunk| render_hunk(hunk, target))
+        .filter(|hunk| !hunk.trim().is_empty());
+    if selected.trim().is_empty() && hunk.is_none() {
+        return None;
+    }
+    let mut excerpt = location(file, target);
+    if !selected.trim().is_empty() {
+        excerpt.push_str("\n\nSELECTED\n");
+        excerpt.push_str(&sanitize_terminal_text(&selected, false));
+    }
+    if let Some(hunk) = hunk {
+        excerpt.push_str("\n\nHUNK\n");
+        excerpt.push_str(&hunk);
+    }
+    if excerpt.len() > MAX_PROMPT_BYTES {
+        excerpt = clamp_bytes(&excerpt, MAX_PROMPT_BYTES - TRUNCATED_HUNK.len() - 1);
+        excerpt.push('\n');
+        excerpt.push_str(TRUNCATED_HUNK);
+    }
+    Some(excerpt)
+}
+
 /// Renders the thread oldest-first, keeping the most recent turns when it does not fit.
 /// Dropping the oldest is the right end to lose: a follow-up almost always refers to the
 /// answer immediately before it.
@@ -379,6 +409,32 @@ mod tests {
             "the newest turn must always survive"
         );
         assert!(prompt.len() <= MAX_PROMPT_BYTES + TRUNCATED_HUNK.len() + 16);
+    }
+
+    #[test]
+    fn a_target_excerpt_carries_location_selection_and_hunk() {
+        let sample = file(
+            None,
+            vec![
+                line(LineType::Context, "fn demo() {", Some(1), Some(1)),
+                line(LineType::Addition, "    let x = 2;", None, Some(2)),
+            ],
+        );
+        let excerpt = target_excerpt(&sample, &target()).expect("excerpt");
+        assert!(
+            excerpt.starts_with("new lines 2-2 (hunk 1 of 1)"),
+            "{excerpt}"
+        );
+        assert!(excerpt.contains("\nSELECTED\n+    let x = 2;"), "{excerpt}");
+        assert!(excerpt.contains("\nHUNK\n@@ -1,3 +1,3 @@"), "{excerpt}");
+
+        let nowhere = NoteTarget {
+            new_range: None,
+            hunk_index: None,
+            anchor_line: None,
+            ..target()
+        };
+        assert_eq!(target_excerpt(&sample, &nowhere), None);
     }
 
     #[test]

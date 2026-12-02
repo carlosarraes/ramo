@@ -47,6 +47,11 @@ pub struct PiRequest {
     /// Extra environment for the child. The Review Map uses it to tell its extension where to
     /// find the response schema and where to write the validated result.
     pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// `--no-mcp`: keep MCP servers from the user's pi config out of the model's reach.
+    pub no_mcp: bool,
+    /// `--no-extensions`: skip extensions discovered from pi's config, so the tool allowlist is
+    /// the whole surface.
+    pub no_extensions: bool,
 }
 
 #[derive(Debug)]
@@ -157,7 +162,8 @@ impl<E: CommandExecutor> PiCli<E> {
     }
 }
 
-fn argv_for(request: &PiRequest) -> Vec<OsString> {
+/// The exact command line `run` would spawn, so callers can assert what a request permits.
+pub fn argv_for(request: &PiRequest) -> Vec<OsString> {
     let mut argv: Vec<OsString> = ["pi", "-p"].into_iter().map(OsString::from).collect();
     for (flag, value) in [
         ("--provider", &request.provider),
@@ -187,6 +193,12 @@ fn argv_for(request: &PiRequest) -> Vec<OsString> {
             argv.push(OsString::from("--tools"));
             argv.push(OsString::from(tools.join(",")));
         }
+    }
+    if request.no_mcp {
+        argv.push(OsString::from("--no-mcp"));
+    }
+    if request.no_extensions {
+        argv.push(OsString::from("--no-extensions"));
     }
     argv.push(OsString::from("--system-prompt"));
     argv.push(OsString::from(&request.system_prompt));
@@ -290,6 +302,8 @@ mod tests {
             tools: PiTools::None,
             session: PiSession::Ephemeral,
             env: Vec::new(),
+            no_mcp: false,
+            no_extensions: false,
         }
     }
 
@@ -354,6 +368,13 @@ mod tests {
             "{argv:?}"
         );
         assert!(!argv.contains(&"--no-session".to_owned()), "{argv:?}");
+        assert!(!argv.contains(&"--no-mcp".to_owned()), "{argv:?}");
+
+        request.no_mcp = true;
+        request.no_extensions = true;
+        let argv = argv_of(&request);
+        assert!(argv.contains(&"--no-mcp".to_owned()), "{argv:?}");
+        assert!(argv.contains(&"--no-extensions".to_owned()), "{argv:?}");
     }
 
     #[test]

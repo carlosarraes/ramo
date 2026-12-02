@@ -40,6 +40,8 @@ fn request() -> AskRequest {
         tools: ramo::ask::PiTools::None,
         session: ramo::ask::PiSession::Ephemeral,
         env: Vec::new(),
+        no_mcp: false,
+        no_extensions: false,
     }
 }
 
