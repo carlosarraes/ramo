@@ -2971,8 +2971,10 @@ impl App {
             tools: crate::ask::PiTools::None,
             session: crate::ask::PiSession::Ephemeral,
             env: Vec::new(),
-            no_mcp: false,
-            no_extensions: false,
+            // `--no-tools` alone still connects MCP servers and loads discovered extensions,
+            // either of which would see the hunk.
+            no_mcp: true,
+            no_extensions: true,
         };
         let job = (self.ask_runner)(request);
         match self.ask_runtime.start(job) {

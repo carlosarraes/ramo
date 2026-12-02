@@ -216,6 +216,8 @@ fn asking_shows_a_pending_card_then_the_answer_and_o_jumps_to_it() {
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(calls.contains("--no-tools"), "{calls}");
     assert!(calls.contains("--no-session"), "{calls}");
+    assert!(calls.contains("--no-mcp"), "{calls}");
+    assert!(calls.contains("--no-extensions"), "{calls}");
     assert!(calls.contains("--provider opencode-go"), "{calls}");
     assert!(calls.contains("--model deepseek-v4.1-flash"), "{calls}");
 }
