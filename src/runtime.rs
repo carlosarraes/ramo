@@ -15,7 +15,7 @@ use crate::input::{LoadContext, LoadOutcome, ReviewLoader};
 use crate::pager::{page_plain_text, resolve_text_pager};
 use crate::pi_extension;
 use crate::pr_map::cache::MapCache;
-use crate::pr_map::runner::CliModelRunner;
+use crate::pr_map::runner::{CliModelRunner, PiModel};
 use crate::process::command::SystemCommandExecutor;
 use crate::remote_review::RemoteReviewPublisher;
 use crate::review::{ContextSourceLoader, NativeContextSourceLoader};
@@ -280,7 +280,10 @@ fn run_review(input: ReviewInput, review_output: ReviewOutput) -> Result<ExitCod
 fn run_map(command: MapCommand, review_output: ReviewOutput) -> Result<ExitCode, AppError> {
     let cache = MapCache::discover();
     let mut executor = SystemCommandExecutor;
-    let mut model = CliModelRunner::new(command.request.provider, SystemCommandExecutor);
+    // Resolved before mapping because `--provider pi` takes its model from the `[ask]` settings.
+    let setup = resolve_review_setup(&command.review)?;
+    let mut model = CliModelRunner::new(command.request.provider, SystemCommandExecutor)
+        .with_pi_model(PiModel::from_config(&setup.resolved_config));
     let prepared = crate::pr_map::prepare_map(
         command.request,
         &mut executor,
@@ -293,7 +296,6 @@ fn run_map(command: MapCommand, review_output: ReviewOutput) -> Result<ExitCode,
         return Ok(ExitCode::SUCCESS);
     }
 
-    let setup = resolve_review_setup(&command.review)?;
     let snapshot = prepared.snapshot;
     let mut files = prepared.files;
     let context_loader: Box<dyn ContextSourceLoader> = match &snapshot.github {

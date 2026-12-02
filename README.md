@@ -51,15 +51,16 @@ Ramo builds an exact Review Map locally from the diff, with file groups, paths, 
 `ramo map N` asks a model to split pull request `N` into review chapters (types and contracts first, then the core change, its callers, tests, and mechanical changes last), then opens them in the Review Map pane.
 
 ```bash
-ramo map 123                      # map with Claude, open the chapter list
-ramo map 123 --provider codex     # map with Codex instead
+ramo map 123                      # map with pi (the ask model), open the chapter list
+ramo map 123 --provider claude    # map with Claude through cs instead
+ramo map 123 --provider codex     # map with Codex through cx instead
 ramo map 123 --refresh            # ignore the cache and map again
 ramo map 123 --json               # print the map JSON and exit
 ```
 
 **Forges.** Ramo reads the current repository's remotes, preferring `origin` and otherwise the first remote, in ssh or https form. `github.com` pull requests load through the authenticated [GitHub CLI](https://cli.github.com/) (`gh`); `bitbucket.org` pull requests load through `bt` (`bt pr view N -o json` and `bt pr diff N --no-color --include-tests`, since `bt` leaves test files out by default). An SSH host alias such as `github-tenkaha` is resolved with `ssh -G` and accepted when the resolved hostname is GitHub or Bitbucket; any other host, a failed resolution, a repository without remotes, or a missing `gh`/`bt` binary exits non-zero with an error naming the problem.
 
-**Providers.** The model never runs directly: `--provider claude` (the default) runs `cs run -p --output-format text --tools "" --strict-mcp-config`, so Claude has no tools or MCP servers while it reads untrusted PR text, and `--provider codex` runs `cx run -- exec --skip-git-repo-check --sandbox read-only -`, which cannot write files or reach the network. Both receive the prompt on stdin, are limited to 5 minutes and 2 MiB of output, and print `mapping … with <provider>...` on stderr while they run. Ramo sends the PR title, the description (truncated), and a hunk index capped at about 60 KB. When it is over budget, excerpts are shortened first, then dropped for the largest files. A reply that is not valid JSON gets one corrective retry. After that retry, or if the model process fails, `ramo map` exits non-zero and shows the tail of the process's stderr.
+**Providers.** The model never runs directly. `--provider pi` (the default) runs `pi -p --provider opencode-go --model deepseek-v4.1-flash --thinking high --no-session --no-tools --no-mcp --no-extensions`, taking the provider, model and thinking level from the `[ask]` settings, so pi has no tools, MCP servers or extensions and keeps no session while it reads untrusted PR text. The alternatives are opt-in: `--provider claude` runs `cs run -p --output-format text --tools "" --strict-mcp-config`, so Claude has no tools or MCP servers, and `--provider codex` runs `cx run -- exec --skip-git-repo-check --sandbox read-only -`, which cannot write files or reach the network. All three receive the prompt on stdin, are limited to 5 minutes and 2 MiB of output, and print `mapping … with <provider>...` on stderr while they run. Ramo sends the PR title, the description (truncated), and a hunk index capped at about 60 KB. When it is over budget, excerpts are shortened first, then dropped for the largest files. A reply that is not valid JSON gets one corrective retry. After that retry, or if the model process fails, `ramo map` exits non-zero and shows the tail of the process's stderr.
 
 Ramo then checks the chapters: unknown hunk ids are dropped, a hunk listed twice stays in its first chapter, empty chapters disappear, mechanical chapters move to the end, and any hunk the model left out lands in a final `Other` chapter. Every hunk ends up in exactly one chapter.
 

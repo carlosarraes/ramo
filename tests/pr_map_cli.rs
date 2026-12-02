@@ -14,7 +14,7 @@ fn map_arguments_parse_with_defaults_and_flags() {
         panic!("expected map");
     };
     assert_eq!(command.request.number, 12);
-    assert_eq!(command.request.provider, Provider::Claude);
+    assert_eq!(command.request.provider, Provider::Pi);
     assert!(!command.request.refresh);
     assert!(!command.json);
 
@@ -38,6 +38,14 @@ fn map_arguments_parse_with_defaults_and_flags() {
     assert_eq!(command.request.provider, Provider::Codex);
     assert!(command.request.refresh);
     assert!(command.json);
+
+    let Action::Map(command) = parse_from(["ramo", "map", "12", "--provider", "claude"], true)
+        .unwrap()
+        .action
+    else {
+        panic!("expected map");
+    };
+    assert_eq!(command.request.provider, Provider::Claude);
 }
 
 fn script(directory: &Path, name: &str, body: &str) {
@@ -83,14 +91,16 @@ esac
 "#,
     );
     let model_log = temp.path().join("model.log");
-    script(
-        &bin,
-        "cs",
-        &format!(
-            "cat > /dev/null\necho call >> '{}'\necho 'cs: picked an account' >&2\necho '{{\"chapters\":[{{\"title\":\"Core\",\"why\":\"adds b\",\"hunk_ids\":[\"h1\"],\"kind\":\"core\"}}]}}'\n",
-            model_log.display()
-        ),
-    );
+    for tool in ["pi", "cs"] {
+        script(
+            &bin,
+            tool,
+            &format!(
+                "cat > /dev/null\necho \"{tool} $*\" >> '{}'\necho '{tool}: started' >&2\necho '{{\"chapters\":[{{\"title\":\"Core\",\"why\":\"adds b\",\"hunk_ids\":[\"h1\"],\"kind\":\"core\"}}]}}'\n",
+                model_log.display()
+            ),
+        );
+    }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let cache = temp.path().join("cache");
     Fixture {
@@ -109,6 +119,7 @@ fn run_map(fixture: &Fixture, extra: &[&str]) -> std::process::Output {
         .current_dir(&fixture.repo)
         .env("PATH", &fixture.path)
         .env("XDG_CACHE_HOME", &fixture.cache)
+        .env("XDG_CONFIG_HOME", fixture.cache.join("config"))
         .env("RAMO_DISABLE_UPDATE_NOTICE", "1")
         .output()
         .unwrap()
@@ -121,8 +132,13 @@ fn json_mode_prints_the_map_and_caches_it_per_head() {
     assert!(first.status.success(), "{first:?}");
     let stderr = String::from_utf8_lossy(&first.stderr);
     assert!(
-        stderr.contains("mapping GitHub PR #7 with claude..."),
+        stderr.contains("mapping GitHub PR #7 with pi..."),
         "{stderr}"
+    );
+    let calls = std::fs::read_to_string(&fixture.model_log).unwrap();
+    assert!(
+        calls.starts_with("pi -p --provider opencode-go --model deepseek-v4.1-flash "),
+        "{calls}"
     );
     let json: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
     assert_eq!(json["chapters"][0]["title"], "Core");
@@ -141,9 +157,18 @@ fn json_mode_prints_the_map_and_caches_it_per_head() {
     let calls = std::fs::read_to_string(&fixture.model_log).unwrap();
     assert_eq!(calls.lines().count(), 1, "the cache hit skipped the model");
 
-    assert!(run_map(&fixture, &["--refresh"]).status.success());
+    let claude = run_map(&fixture, &["--refresh", "--provider", "claude"]);
+    assert!(claude.status.success());
+    assert!(
+        String::from_utf8_lossy(&claude.stderr).contains("mapping GitHub PR #7 with claude..."),
+        "{claude:?}"
+    );
     let calls = std::fs::read_to_string(&fixture.model_log).unwrap();
     assert_eq!(calls.lines().count(), 2);
+    assert!(
+        calls.lines().nth(1).unwrap().starts_with("cs run -p "),
+        "{calls}"
+    );
 }
 
 #[test]

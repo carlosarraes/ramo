@@ -140,8 +140,19 @@ impl<E> PiCli<E> {
 
 impl<E: CommandExecutor> PiCli<E> {
     pub fn run(&mut self, request: &PiRequest) -> Result<String, PiError> {
+        self.run_with_limits(request, PI_STDOUT_LIMIT, PI_STDERR_LIMIT)
+    }
+
+    /// `run` with caller-chosen capture caps, for callers whose replies can outgrow the
+    /// note-sized default (the PR map's chapter JSON).
+    pub fn run_with_limits(
+        &mut self,
+        request: &PiRequest,
+        stdout_limit: usize,
+        stderr_limit: usize,
+    ) -> Result<String, PiError> {
         let argv = argv_for(request);
-        let limits = CaptureLimits::new(PI_STDOUT_LIMIT, PI_STDERR_LIMIT, request.timeout);
+        let limits = CaptureLimits::new(stdout_limit, stderr_limit, request.timeout);
         let result = self
             .executor
             .execute(CommandRequest {

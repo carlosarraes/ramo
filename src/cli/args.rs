@@ -102,8 +102,9 @@ pub struct MapArgs {
     pub review: ReviewFlags,
     #[arg(value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..))]
     pub number: u64,
-    /// Model that writes the chapters, launched through `cs` (claude) or `cx` (codex).
-    #[arg(long, value_enum, default_value_t = ProviderArg::Claude)]
+    /// Harness that writes the chapters: `pi` with the ask provider and model, or `cs` (claude)
+    /// and `cx` (codex).
+    #[arg(long, value_enum, default_value_t = ProviderArg::Pi)]
     pub provider: ProviderArg,
     /// Regenerate the map even when one is cached for the pull request's head commit.
     #[arg(long)]
@@ -115,6 +116,7 @@ pub struct MapArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ProviderArg {
+    Pi,
     Claude,
     Codex,
 }

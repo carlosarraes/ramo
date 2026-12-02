@@ -102,6 +102,7 @@ fn normalize_map(args: MapArgs) -> MapCommand {
         request: crate::pr_map::MapRequest {
             number: args.number,
             provider: match args.provider {
+                ProviderArg::Pi => crate::pr_map::model::Provider::Pi,
                 ProviderArg::Claude => crate::pr_map::model::Provider::Claude,
                 ProviderArg::Codex => crate::pr_map::model::Provider::Codex,
             },

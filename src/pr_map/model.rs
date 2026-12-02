@@ -22,6 +22,7 @@ impl Forge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    Pi,
     Claude,
     Codex,
 }
@@ -29,6 +30,7 @@ pub enum Provider {
 impl Provider {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Pi => "pi",
             Self::Claude => "claude",
             Self::Codex => "codex",
         }

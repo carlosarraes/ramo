@@ -12,7 +12,7 @@ use ramo::pr_map::forge::{
 };
 use ramo::pr_map::index::{build_hunk_refs, render_hunk_index};
 use ramo::pr_map::model::{ChapterKind, Forge, Provider};
-use ramo::pr_map::runner::{CliModelRunner, ModelRunner};
+use ramo::pr_map::runner::{CliModelRunner, ModelRunner, PiModel};
 use ramo::pr_map::{
     ChapterSession, MapError, MapRequest, PreparedMap, chapter_entries, chapter_files, prepare_map,
     render_json,
@@ -172,7 +172,7 @@ impl ModelRunner for FakeModel {
 fn request(refresh: bool) -> MapRequest {
     MapRequest {
         number: 7,
-        provider: Provider::Claude,
+        provider: Provider::Pi,
         refresh,
     }
 }
@@ -405,7 +405,7 @@ fn github_ssh_host_alias_maps_through_gh_without_a_repo_flag() {
             .any(|call| call.starts_with("gh pr view 7 "))
     );
     assert!(!forge.calls.iter().any(|call| call.contains(" -R ")));
-    assert_eq!(status, ["mapping GitHub PR #7 with claude..."]);
+    assert_eq!(status, ["mapping GitHub PR #7 with pi..."]);
 }
 
 #[test]
@@ -447,7 +447,7 @@ fn bitbucket_pull_requests_load_through_bt() {
     assert_eq!(prepared.map.head_sha, "abcdef123456");
     assert_eq!(prepared.map.base_ref, "main");
     assert!(model.prompts[0].contains("Adds struct B"));
-    assert_eq!(status, ["mapping Bitbucket PR #7 with claude..."]);
+    assert_eq!(status, ["mapping Bitbucket PR #7 with pi..."]);
     // `bt pr diff` leaves test files out unless asked, which would leave no tests chapter.
     assert!(
         forge
@@ -627,6 +627,89 @@ fn model_runner_sends_the_prompt_on_stdin_through_cs_and_cx() {
     }
 }
 
+#[test]
+fn the_default_pi_runner_sends_the_prompt_on_stdin_with_no_tools() {
+    #[derive(Default)]
+    struct Recording(Vec<CommandRequest>);
+    impl CommandExecutor for Recording {
+        fn execute(&mut self, request: CommandRequest) -> io::Result<CommandResult> {
+            self.0.push(request);
+            ok("{}")
+        }
+    }
+    let mut pi = CliModelRunner::new(Provider::Pi, Recording::default());
+    pi.complete("the prompt").unwrap();
+    let request = pi.into_executor().0.remove(0);
+    let argv = request
+        .argv
+        .iter()
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(&argv[..2], ["pi", "-p"]);
+    for pair in [
+        ["--provider", "opencode-go"],
+        ["--model", "deepseek-v4.1-flash"],
+        ["--thinking", "high"],
+    ] {
+        assert!(argv.windows(2).any(|window| window == pair), "{argv:?}");
+    }
+    for flag in ["--no-tools", "--no-session", "--no-mcp", "--no-extensions"] {
+        assert!(argv.iter().any(|part| part == flag), "{flag}: {argv:?}");
+    }
+    assert!(!argv.iter().any(|part| part == "cs"), "{argv:?}");
+    assert_eq!(request.stdin.unwrap(), b"the prompt");
+    // Chapter JSON for a large PR can outgrow pi's note-sized default cap.
+    assert_eq!(request.limits.unwrap().stdout_bytes, 2 * 1024 * 1024);
+}
+
+#[test]
+fn the_pi_runner_uses_the_configured_ask_model() {
+    let runner = CliModelRunner::new(Provider::Pi, ()).with_pi_model(PiModel {
+        provider: "openai-codex".into(),
+        model: "gpt-5.6-luna".into(),
+        thinking: "low".into(),
+    });
+    let request = runner.pi_request("p");
+    assert_eq!(request.provider, "openai-codex");
+    assert_eq!(request.model, "gpt-5.6-luna");
+    assert_eq!(request.thinking, "low");
+}
+
+#[test]
+fn pi_failures_name_pi() {
+    struct Failing;
+    impl CommandExecutor for Failing {
+        fn execute(&mut self, _request: CommandRequest) -> io::Result<CommandResult> {
+            Ok(CommandResult {
+                code: Some(1),
+                stdout: Vec::new(),
+                stderr: b"network is unreachable".to_vec(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                timed_out: false,
+            })
+        }
+    }
+    let error = CliModelRunner::new(Provider::Pi, Failing)
+        .complete("prompt")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("mapping with pi failed"), "{error}");
+    assert!(error.contains("network is unreachable"), "{error}");
+
+    struct Missing;
+    impl CommandExecutor for Missing {
+        fn execute(&mut self, _request: CommandRequest) -> io::Result<CommandResult> {
+            Err(io::Error::new(io::ErrorKind::NotFound, "missing"))
+        }
+    }
+    let error = CliModelRunner::new(Provider::Pi, Missing)
+        .complete("prompt")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`pi` was not found"), "{error}");
+}
+
 fn generated_diff(path: &str, hunks: usize, lines: usize) -> String {
     let mut diff = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
     for hunk in 0..hunks {
@@ -697,7 +780,7 @@ fn a_second_run_for_the_same_head_reuses_the_cached_map() {
     );
     let first = first.unwrap();
     assert!(first.generated);
-    assert_eq!(status, ["mapping GitHub PR #7 with claude..."]);
+    assert_eq!(status, ["mapping GitHub PR #7 with pi..."]);
     assert!(
         cache
             .map_path("owner/repo", 7, "head1")
@@ -715,6 +798,40 @@ fn a_second_run_for_the_same_head_reuses_the_cached_map() {
     assert!(status.is_empty(), "cache hits print no mapping status");
     assert_eq!(second.map, first.map);
     assert_eq!(model.prompts.len(), 1);
+}
+
+#[test]
+fn maps_cached_by_claude_or_codex_are_still_reused() {
+    for old_provider in ["claude", "codex"] {
+        let (_directory, cache) = cache();
+        let mut model = FakeModel::replying(&[GOOD_REPLY]);
+        let first = prepare(
+            &mut FakeForge::github("head1"),
+            &mut model,
+            Some(&cache),
+            false,
+        )
+        .0
+        .unwrap();
+        let path = cache.map_path("owner/repo", 7, "head1");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        json["provider"] = old_provider.into();
+        std::fs::write(&path, json.to_string()).unwrap();
+
+        let (second, status) = prepare(
+            &mut FakeForge::github("head1"),
+            &mut model,
+            Some(&cache),
+            false,
+        );
+        let second = second.unwrap();
+        assert!(!second.generated);
+        assert!(status.is_empty());
+        assert_eq!(second.map.provider.name(), old_provider);
+        assert_eq!(second.map.chapters, first.map.chapters);
+        assert_eq!(model.prompts.len(), 1);
+    }
 }
 
 #[test]
@@ -838,7 +955,7 @@ fn json_output_has_the_documented_shape() {
     assert_eq!(json["pull_request"], 7);
     assert_eq!(json["head_sha"], "head1");
     assert_eq!(json["base_ref"], "main");
-    assert_eq!(json["provider"], "claude");
+    assert_eq!(json["provider"], "pi");
     assert_eq!(
         json["chapters"][0],
         serde_json::json!({
