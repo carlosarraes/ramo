@@ -22,7 +22,7 @@ debug = "line-tables-only"
 
 [package]
 name = "ramo"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 
 [lib]
