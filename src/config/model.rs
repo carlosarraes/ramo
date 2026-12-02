@@ -286,13 +286,13 @@ impl Default for ResolvedConfig {
             tests_last: true,
             // Remote inference is opt-in: enabling it sends diff hunks off this machine.
             ask_enabled: false,
-            ask_provider: "openai-codex".into(),
-            ask_model: "gpt-5.6-luna".into(),
-            ask_thinking: "max".into(),
+            ask_provider: "opencode-go".into(),
+            ask_model: "deepseek-v4.1-flash".into(),
+            ask_thinking: "high".into(),
             ask_timeout_secs: 180,
             chat_enabled: false,
-            chat_provider: "openai-codex".into(),
-            chat_model: "gpt-5.6-luna".into(),
+            chat_provider: "opencode-go".into(),
+            chat_model: "deepseek-v4.1-flash".into(),
             // `max` measured ~2x slower for no better output on the Review Map, and chat is
             // interactive, so latency is felt more here. Set `[chat] effort` to override.
             chat_effort: "high".into(),

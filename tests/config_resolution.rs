@@ -326,9 +326,9 @@ fn ask_ai_is_off_by_default_and_layers_like_other_preferences() {
         .resolve(&patch_input(CommonOptions::default()))
         .unwrap();
     assert!(!defaults.ask_enabled, "remote inference must be opt-in");
-    assert_eq!(defaults.ask_provider, "openai-codex");
-    assert_eq!(defaults.ask_model, "gpt-5.6-luna");
-    assert_eq!(defaults.ask_thinking, "max");
+    assert_eq!(defaults.ask_provider, "opencode-go");
+    assert_eq!(defaults.ask_model, "deepseek-v4.1-flash");
+    assert_eq!(defaults.ask_thinking, "high");
     assert_eq!(defaults.ask_timeout_secs, 180);
 
     let temp = tempfile::tempdir().unwrap();
