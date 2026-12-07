@@ -432,6 +432,17 @@ fn launch_review(launch: ReviewLaunch) -> Result<ExitCode, AppError> {
         _ => cwd.clone(),
     };
 
+    let viewed_store = if chapters.is_some() {
+        None
+    } else {
+        crate::review::viewed_store::ViewedTarget::for_review(
+            &input,
+            &loaded.reload_plan,
+            &cwd,
+            pager_mode,
+        )
+        .and_then(crate::review::viewed_store::ViewedStore::open)
+    };
     let session_descriptor = crate::session::create_session_descriptor(&input, &loaded, &cwd);
     let review_heading = if let Some(heading) = heading {
         heading
@@ -498,6 +509,9 @@ fn launch_review(launch: ReviewLaunch) -> Result<ExitCode, AppError> {
     };
     if let Some(workspace) = lsp_workspace {
         app.attach_lsp(crate::lsp::LspService::new(workspace));
+    }
+    if let Some(store) = viewed_store {
+        app.attach_viewed_store(store);
     }
     // After the pull request, because that is what a conversation is keyed on.
     app.set_project_root(cwd.clone());

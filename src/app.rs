@@ -336,6 +336,9 @@ pub struct App {
     /// Where the review is happening. pi scopes its sessions by directory, so this is part of a
     /// conversation's identity rather than incidental.
     project_root: Option<PathBuf>,
+    viewed_store: Option<crate::review::viewed_store::ViewedStore>,
+    /// The unreadable-state notice, cleared once a save has replaced the bad file.
+    viewed_load_notice: Option<String>,
     chat_store: Option<crate::chat::store::ChatStore>,
     chat_key: Option<ramo_core::chat::ConversationKey>,
     chat_dirty: bool,
@@ -643,6 +646,8 @@ impl App {
             chat: ChatPaneState::new(config, pager_mode),
             chat_layout: config.chat_layout,
             project_root: None,
+            viewed_store: None,
+            viewed_load_notice: None,
             chat_store: None,
             chat_key: None,
             chat_dirty: false,
@@ -1109,6 +1114,7 @@ impl App {
             WatchUpdate::Replaced { files, .. } => {
                 self.review_controller.replace_files(files, viewport);
                 self.synchronize_review_files();
+                self.save_viewed();
                 if let (Some(client), Some(descriptor)) =
                     (&self.session_registration, &self.session_descriptor)
                 {
@@ -1212,6 +1218,12 @@ impl App {
             viewport,
         )?;
         self.synchronize_review_files();
+        self.retarget_viewed_store(crate::review::viewed_store::ViewedTarget::for_review(
+            &applied.input,
+            &applied.loaded.reload_plan,
+            &applied.cwd,
+            self.pager_mode,
+        ));
         if let Some(descriptor) = self.session_descriptor.as_mut() {
             *descriptor = crate::session::refresh_session_descriptor(
                 descriptor,
@@ -2245,6 +2257,62 @@ impl App {
     /// Attaches on-disk history. Called once the pull request is known, because that is what the
     /// conversation is keyed on; without a project root persistence stays off rather than risk
     /// merging unrelated reviews into one thread.
+    /// Restores files marked viewed by an earlier run of the same review target, and saves every
+    /// later change to them.
+    pub fn attach_viewed_store(&mut self, store: crate::review::viewed_store::ViewedStore) {
+        let record = match store.load() {
+            Ok(record) => record,
+            Err(message) => {
+                self.toast = Some(message.clone());
+                self.viewed_load_notice = Some(message);
+                Default::default()
+            }
+        };
+        self.review_controller.restore_viewed(record);
+        for path in self.review_controller.viewed_paths() {
+            self.sync_map_reviewed(&path, true);
+        }
+        self.viewed_store = Some(store);
+    }
+
+    /// A live session reload can point the review at another range or repository, whose marks
+    /// live in a different file.
+    fn retarget_viewed_store(&mut self, target: Option<crate::review::viewed_store::ViewedTarget>) {
+        let Some(current) = &self.viewed_store else {
+            return;
+        };
+        if target.as_ref() == Some(current.target()) {
+            self.save_viewed();
+            return;
+        }
+        self.viewed_store = None;
+        match target.and_then(crate::review::viewed_store::ViewedStore::open) {
+            Some(store) => self.attach_viewed_store(store),
+            None => self.review_controller.restore_viewed(Default::default()),
+        }
+    }
+
+    fn save_viewed(&mut self) {
+        let Some(store) = &self.viewed_store else {
+            return;
+        };
+        let record = self.review_controller.viewed_record();
+        // Reviews where nothing was ever marked leave no file behind.
+        if record.is_empty() && !store.path().exists() {
+            return;
+        }
+        match store.save(&record) {
+            Ok(()) => {
+                if let Some(notice) = self.viewed_load_notice.take()
+                    && self.toast.as_ref() == Some(&notice)
+                {
+                    self.toast = None;
+                }
+            }
+            Err(error) => self.toast = Some(format!("could not save viewed state: {error}")),
+        }
+    }
+
     pub fn set_project_root(&mut self, root: PathBuf) {
         self.project_root = Some(root);
     }
@@ -2511,7 +2579,8 @@ impl App {
     fn apply_review_effect(&mut self, effect: ReviewEffect, viewport: Viewport) {
         match effect {
             ReviewEffect::FileViewedChanged { path, viewed } => {
-                self.sync_map_reviewed(&path, viewed)
+                self.sync_map_reviewed(&path, viewed);
+                self.save_viewed();
             }
             ReviewEffect::FocusFilter => self.input_mode = InputMode::Filter,
             ReviewEffect::OpenHelp => self.input_mode = InputMode::Help,
