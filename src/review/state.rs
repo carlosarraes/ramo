@@ -30,7 +30,9 @@ use super::row::{
     CellKind, EffectiveLayout, NotePlanOptions, ReviewRow, ReviewRowKey, ReviewRowKind, RowPlan,
     build_row_plan_with_notes, compacted_file_plan, github_trailer_plan,
 };
-use super::selection::{SelectionPoint, SelectionRow, project_selection};
+use super::selection::{
+    SelectionPoint, SelectionRow, project_selection, project_selection_with_markers,
+};
 use super::test_files::TestFileMatcher;
 
 const DEFAULT_SIDEBAR_WIDTH: u16 = 34;
@@ -1609,7 +1611,21 @@ impl ReviewController {
         viewport: Viewport,
     ) -> String {
         self.ensure_geometry(viewport);
-        project_selection(&self.selection_rows(viewport), anchor, focus)
+        let rows = self.selection_rows(viewport, self.options.copy_decorations);
+        project_selection(&rows, anchor, focus)
+    }
+
+    /// Copies the same selection as [`Self::selection_text`] as code only, each line
+    /// prefixed with its unified-diff marker. Ignores `copy_decorations`: the gutter
+    /// already carries a sign, so mixing both would double it.
+    pub fn selection_text_with_markers(
+        &mut self,
+        anchor: SelectionPoint,
+        focus: SelectionPoint,
+        viewport: Viewport,
+    ) -> String {
+        self.ensure_geometry(viewport);
+        project_selection_with_markers(&self.selection_rows(viewport, false), anchor, focus)
     }
 
     pub fn selected_line_range(
@@ -2656,7 +2672,7 @@ impl ReviewController {
         }
     }
 
-    fn selection_rows(&self, viewport: Viewport) -> Vec<SelectionRow> {
+    fn selection_rows(&self, viewport: Viewport, decorations: bool) -> Vec<SelectionRow> {
         let content_width = self.content_width(viewport);
         self.geometry
             .as_ref()
@@ -2675,7 +2691,7 @@ impl ReviewController {
                             plan.line_number_digits,
                             self.options.line_numbers,
                         );
-                        if self.options.copy_decorations {
+                        if decorations {
                             Some(SelectionRow::stack_at(
                                 format!(
                                     "{}{}",
@@ -2690,7 +2706,10 @@ impl ReviewController {
                                 1,
                             ))
                         } else {
-                            Some(SelectionRow::stack_at(cell.text(), columns.text_cell))
+                            Some(
+                                SelectionRow::stack_at(cell.text(), columns.text_cell)
+                                    .with_markers(diff_marker(cell), None),
+                            )
                         }
                     }
                     ReviewRow::Split { left, right, .. } => {
@@ -2699,7 +2718,7 @@ impl ReviewController {
                             plan.line_number_digits,
                             self.options.line_numbers,
                         );
-                        if self.options.copy_decorations {
+                        if decorations {
                             Some(SelectionRow::split_at(
                                 format!(
                                     "{}{}",
@@ -2726,13 +2745,16 @@ impl ReviewController {
                                 columns.divider_cell.saturating_add(1),
                             ))
                         } else {
-                            Some(SelectionRow::split_at(
-                                left.text(),
-                                right.text(),
-                                columns.divider_cell,
-                                columns.left_text_cell,
-                                columns.right_text_cell,
-                            ))
+                            Some(
+                                SelectionRow::split_at(
+                                    left.text(),
+                                    right.text(),
+                                    columns.divider_cell,
+                                    columns.left_text_cell,
+                                    columns.right_text_cell,
+                                )
+                                .with_markers(diff_marker(left), diff_marker(right)),
+                            )
                         }
                     }
                     ReviewRow::HunkHeader { text, .. }
@@ -2887,6 +2909,10 @@ impl ReviewController {
             note_count,
         };
     }
+}
+
+fn diff_marker(cell: &super::row::ReviewCell) -> Option<char> {
+    (cell.kind != CellKind::Empty).then_some(cell.sign)
 }
 
 fn copy_gutter(

@@ -1647,7 +1647,7 @@ impl App {
                     self.review_mouse_drag,
                     Some(ReviewMouseDrag::Selection { moved: true, .. })
                 ) {
-                    self.copy_review_selection(viewport);
+                    self.copy_review_selection(viewport, false);
                 } else if matches!(
                     self.review_mouse_drag,
                     Some(ReviewMouseDrag::Selection { moved: false, .. })
@@ -1660,13 +1660,17 @@ impl App {
         }
     }
 
-    fn copy_review_selection(&mut self, viewport: Viewport) {
+    fn copy_review_selection(&mut self, viewport: Viewport, with_markers: bool) {
         let Some((anchor, focus)) = self.review_selection else {
             return;
         };
-        let text = self
-            .review_controller
-            .selection_text(anchor, focus, viewport);
+        let text = if with_markers {
+            self.review_controller
+                .selection_text_with_markers(anchor, focus, viewport)
+        } else {
+            self.review_controller
+                .selection_text(anchor, focus, viewport)
+        };
         if text.is_empty() {
             self.toast = Some("nothing to copy".into());
             return;
@@ -1802,11 +1806,14 @@ impl App {
                     self.review_selection = Some((anchor, focus));
                 }
             }
-            AppAction::YankSelection => {
+            AppAction::YankSelection | AppAction::YankSelectionWithMarkers => {
                 if self.review_selection.is_none() {
                     self.review_selection = self.review_controller.selected_line_range(viewport);
                 }
-                self.copy_review_selection(viewport);
+                self.copy_review_selection(
+                    viewport,
+                    matches!(action, AppAction::YankSelectionWithMarkers),
+                );
                 self.review_keyboard_anchor = None;
                 self.review_selection = None;
             }

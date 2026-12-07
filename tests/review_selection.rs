@@ -1,5 +1,6 @@
 use ramo::review::{
-    SelectionPoint, SelectionRow, cell_slice, line_cell_range, project_selection, word_cell_range,
+    SelectionPoint, SelectionRow, cell_slice, line_cell_range, project_selection,
+    project_selection_with_markers, word_cell_range,
 };
 
 #[test]
@@ -43,4 +44,26 @@ fn word_and_line_expansion_return_terminal_cell_ranges() {
     assert_eq!(word_cell_range(text, 5), 4..8);
     assert_eq!(cell_slice(text, word_cell_range(text, 5)), "变量");
     assert_eq!(line_cell_range(text), 0..16);
+}
+
+#[test]
+fn marked_projection_prefixes_the_selected_side_and_skips_unmarked_rows() {
+    let rows = [
+        SelectionRow::stack("@@ -1 +1 @@"),
+        SelectionRow::split("old value", "new value", 12).with_markers(Some('-'), Some('+')),
+        SelectionRow::split("gone", "", 12).with_markers(Some('-'), None),
+    ];
+
+    assert_eq!(
+        project_selection_with_markers(&rows, SelectionPoint::new(0, 0), SelectionPoint::new(2, 4)),
+        "@@ -1 +1 @@\n-old value\n-gone"
+    );
+    assert_eq!(
+        project_selection_with_markers(
+            &rows,
+            SelectionPoint::new(1, 17),
+            SelectionPoint::new(2, 20)
+        ),
+        "+value\n"
+    );
 }

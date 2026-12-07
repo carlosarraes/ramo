@@ -78,6 +78,7 @@ pub enum AppAction {
     ToggleContext,
     BeginSelection,
     YankSelection,
+    YankSelectionWithMarkers,
     SendSelection {
         reset_target: bool,
     },
@@ -432,6 +433,7 @@ fn map_normal(event: KeyEvent) -> Option<AppAction> {
         KeyCode::Char('v') => review(ReviewAction::ToggleFileViewed),
         KeyCode::Char('V') => Some(AppAction::BeginSelection),
         KeyCode::Char('y') => Some(AppAction::YankSelection),
+        KeyCode::Char('Y') => Some(AppAction::YankSelectionWithMarkers),
         KeyCode::Char('n') => review(ReviewAction::ToggleLineNumbers),
         KeyCode::Char('w') => review(ReviewAction::ToggleWrap),
         KeyCode::Char('m') => review(ReviewAction::ToggleHunkHeaders),
@@ -607,6 +609,7 @@ fn pager_action(action: &AppAction) -> bool {
             | AppAction::Confirm
             | AppAction::BeginSelection
             | AppAction::YankSelection
+            | AppAction::YankSelectionWithMarkers
             | AppAction::Suspend
             | AppAction::BeginGoto
     )

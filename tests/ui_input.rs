@@ -295,6 +295,10 @@ fn remaining_direct_bindings_and_modifier_precedence_are_exact() {
         (key(KeyCode::Char('z')), Some(AppAction::ToggleContext)),
         (key(KeyCode::Char('V')), Some(AppAction::BeginSelection)),
         (key(KeyCode::Char('y')), Some(AppAction::YankSelection)),
+        (
+            key(KeyCode::Char('Y')),
+            Some(AppAction::YankSelectionWithMarkers),
+        ),
     ] {
         assert_eq!(map_key_event(event, InputMode::Normal, false), expected);
     }

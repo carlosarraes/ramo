@@ -1106,3 +1106,177 @@ fn the_symbol_underline_survives_horizontal_scroll_and_wrap() {
     let wrapped = render_controller(viewport.width, viewport.height, &mut controller);
     assert_eq!(underlined(&wrapped), "identifier_long_enough_to_wrap_twice");
 }
+
+const RENEWAL_OLD: &str = "        if submission.application.is_renewal:";
+const RENEWAL_NEW: &str = "        if submission.is_renewal:";
+
+fn file_with_lines(lines: &[(LineType, &str)]) -> DiffFile {
+    let mut diff = file("src/submission.py", FileChangeKind::Modified, 0);
+    let (mut old, mut new) = (0u32, 0u32);
+    diff.hunks[0].lines = lines
+        .iter()
+        .map(|(kind, content)| {
+            let old_lineno = (*kind != LineType::Addition).then(|| {
+                old += 1;
+                old
+            });
+            let new_lineno = (*kind != LineType::Deletion).then(|| {
+                new += 1;
+                new
+            });
+            DiffLine {
+                kind: kind.clone(),
+                content: (*content).into(),
+                old_lineno,
+                new_lineno,
+                moved: None,
+            }
+        })
+        .collect();
+    diff
+}
+
+fn yank_viewport() -> Viewport {
+    Viewport {
+        width: 100,
+        height: 12,
+    }
+}
+
+fn current_line_yanks(controller: &mut ReviewController) -> (String, String) {
+    let viewport = yank_viewport();
+    let (anchor, focus) = controller.selected_line_range(viewport).unwrap();
+    (
+        controller.selection_text(anchor, focus, viewport),
+        controller.selection_text_with_markers(anchor, focus, viewport),
+    )
+}
+
+#[test]
+fn marked_yank_prefixes_the_current_stack_line_with_its_diff_sign() {
+    let viewport = yank_viewport();
+    let mut controller = ReviewController::new(
+        vec![file_with_lines(&[
+            (LineType::Deletion, RENEWAL_OLD),
+            (LineType::Addition, RENEWAL_NEW),
+        ])],
+        ReviewOptions {
+            layout: LayoutMode::Stack,
+            ..ReviewOptions::default()
+        },
+    );
+
+    assert_eq!(
+        current_line_yanks(&mut controller),
+        (RENEWAL_OLD.to_owned(), format!("-{RENEWAL_OLD}"))
+    );
+    controller.apply(ReviewAction::MoveCursor(1), viewport);
+    assert_eq!(
+        current_line_yanks(&mut controller),
+        (RENEWAL_NEW.to_owned(), format!("+{RENEWAL_NEW}"))
+    );
+}
+
+#[test]
+fn marked_yank_of_a_visual_selection_marks_every_line() {
+    let viewport = yank_viewport();
+    let mut controller = ReviewController::new(
+        vec![file_with_lines(&[
+            (LineType::Context, "    def renew(self):"),
+            (LineType::Deletion, RENEWAL_OLD),
+            (LineType::Addition, RENEWAL_NEW),
+        ])],
+        ReviewOptions {
+            layout: LayoutMode::Stack,
+            ..ReviewOptions::default()
+        },
+    );
+    controller.apply(ReviewAction::MoveCursor(1), viewport);
+    let (anchor, _) = controller.selected_line_range(viewport).unwrap();
+    controller.apply(ReviewAction::MoveCursor(1), viewport);
+    let (_, focus) = controller.selected_line_range(viewport).unwrap();
+
+    assert_eq!(
+        controller.selection_text(anchor, focus, viewport),
+        format!("{RENEWAL_OLD}\n{RENEWAL_NEW}")
+    );
+    assert_eq!(
+        controller.selection_text_with_markers(anchor, focus, viewport),
+        format!("-{RENEWAL_OLD}\n+{RENEWAL_NEW}")
+    );
+}
+
+#[test]
+fn marked_yank_prefixes_context_lines_with_a_space() {
+    let mut controller = ReviewController::new(
+        vec![file_with_lines(&[
+            (LineType::Context, "    def renew(self):"),
+            (LineType::Deletion, RENEWAL_OLD),
+        ])],
+        ReviewOptions {
+            layout: LayoutMode::Stack,
+            ..ReviewOptions::default()
+        },
+    );
+
+    assert_eq!(
+        current_line_yanks(&mut controller),
+        (
+            "    def renew(self):".to_owned(),
+            "     def renew(self):".to_owned()
+        )
+    );
+}
+
+#[test]
+fn marked_yank_in_split_layout_keeps_the_side_plain_yank_copies() {
+    let viewport = yank_viewport();
+    let split = ReviewOptions {
+        layout: LayoutMode::Split,
+        ..ReviewOptions::default()
+    };
+    let mut deletion = ReviewController::new(
+        vec![file_with_lines(&[
+            (LineType::Context, "    def renew(self):"),
+            (LineType::Deletion, RENEWAL_OLD),
+        ])],
+        split.clone(),
+    );
+    deletion.apply(ReviewAction::MoveCursor(1), viewport);
+    assert_eq!(
+        current_line_yanks(&mut deletion),
+        (RENEWAL_OLD.to_owned(), format!("-{RENEWAL_OLD}"))
+    );
+
+    let mut pair = ReviewController::new(
+        vec![file_with_lines(&[
+            (LineType::Deletion, RENEWAL_OLD),
+            (LineType::Addition, RENEWAL_NEW),
+        ])],
+        split,
+    );
+    assert_eq!(
+        current_line_yanks(&mut pair),
+        (RENEWAL_NEW.to_owned(), format!("+{RENEWAL_NEW}"))
+    );
+}
+
+#[test]
+fn marked_yank_ignores_copy_decorations_and_never_doubles_the_sign() {
+    let mut controller = ReviewController::new(
+        vec![file("src/select.rs", FileChangeKind::Modified, 2)],
+        ReviewOptions {
+            layout: LayoutMode::Stack,
+            copy_decorations: true,
+            ..ReviewOptions::default()
+        },
+    );
+
+    assert_eq!(
+        current_line_yanks(&mut controller),
+        (
+            "1   - let item00 = 0;".to_owned(),
+            "-let item00 = 0;".to_owned()
+        )
+    );
+}

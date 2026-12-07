@@ -16,7 +16,8 @@ pub use context::{
     source_for_context,
 };
 pub use selection::{
-    SelectionPoint, SelectionRow, cell_slice, line_cell_range, project_selection, word_cell_range,
+    SelectionPoint, SelectionRow, cell_slice, line_cell_range, project_selection,
+    project_selection_with_markers, word_cell_range,
 };
 pub use state::{
     AskStart, HunkTarget, InlineTargetError, ReviewAction, ReviewController, ReviewEffect,

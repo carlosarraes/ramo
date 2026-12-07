@@ -66,6 +66,9 @@ pub fn help_text(can_refresh: bool) -> String {
     ];
     let review: &[(&str, &str)] = &[
         ("/", "focus file filter"),
+        ("V", "select lines"),
+        ("y", "copy selection as plain code"),
+        ("Y", "copy selection with - / + markers"),
         ("c", "create review note"),
         ("Enter", "save note"),
         ("Shift+Enter", "newline in note"),

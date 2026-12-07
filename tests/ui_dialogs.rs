@@ -72,6 +72,15 @@ fn help_documents_test_file_compaction() {
 }
 
 #[test]
+fn help_documents_plain_and_marked_copy() {
+    let help = help_text(true);
+
+    assert!(help.contains("select lines"));
+    assert!(help.contains("copy selection as plain code"));
+    assert!(help.contains("copy selection with - / + markers"));
+}
+
+#[test]
 fn help_rows_share_one_description_column() {
     for help in [help_text(true), help_text(false)] {
         let mut columns = std::collections::BTreeSet::new();

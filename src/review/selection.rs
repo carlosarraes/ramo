@@ -19,6 +19,7 @@ pub enum SelectionRow {
     Stack {
         text: String,
         text_cell: usize,
+        marker: Option<char>,
     },
     Split {
         left: String,
@@ -26,6 +27,8 @@ pub enum SelectionRow {
         divider_cell: usize,
         left_text_cell: usize,
         right_text_cell: usize,
+        left_marker: Option<char>,
+        right_marker: Option<char>,
     },
 }
 
@@ -34,6 +37,7 @@ impl SelectionRow {
         Self::Stack {
             text: text.into(),
             text_cell: 0,
+            marker: None,
         }
     }
 
@@ -44,13 +48,33 @@ impl SelectionRow {
             divider_cell,
             left_text_cell: 0,
             right_text_cell: divider_cell.saturating_add(1),
+            left_marker: None,
+            right_marker: None,
         }
+    }
+
+    /// Attaches the unified-diff marker (`-`, `+` or space) of each side, used by
+    /// [`project_selection_with_markers`]. A stack row takes the `left` marker.
+    pub fn with_markers(mut self, left: Option<char>, right: Option<char>) -> Self {
+        match &mut self {
+            Self::Stack { marker, .. } => *marker = left,
+            Self::Split {
+                left_marker,
+                right_marker,
+                ..
+            } => {
+                *left_marker = left;
+                *right_marker = right;
+            }
+        }
+        self
     }
 
     pub(crate) fn stack_at(text: impl Into<String>, text_cell: usize) -> Self {
         Self::Stack {
             text: text.into(),
             text_cell,
+            marker: None,
         }
     }
 
@@ -67,6 +91,8 @@ impl SelectionRow {
             divider_cell,
             left_text_cell,
             right_text_cell,
+            left_marker: None,
+            right_marker: None,
         }
     }
 }
@@ -140,6 +166,26 @@ pub fn project_selection(
     anchor: SelectionPoint,
     focus: SelectionPoint,
 ) -> String {
+    project(rows, anchor, focus, false)
+}
+
+/// Same selection as [`project_selection`], with each copied line prefixed by the
+/// row's unified-diff marker on the selected side. Rows without a marker (hunk
+/// headers, notes, empty split cells) are copied unchanged.
+pub fn project_selection_with_markers(
+    rows: &[SelectionRow],
+    anchor: SelectionPoint,
+    focus: SelectionPoint,
+) -> String {
+    project(rows, anchor, focus, true)
+}
+
+fn project(
+    rows: &[SelectionRow],
+    anchor: SelectionPoint,
+    focus: SelectionPoint,
+    with_markers: bool,
+) -> String {
     let Some(anchor_row) = rows.get(anchor.row) else {
         return String::new();
     };
@@ -168,7 +214,11 @@ pub fn project_selection(
             } else {
                 width
             };
-            cell_slice(text, from.min(to)..to.max(from))
+            let slice = cell_slice(text, from.min(to)..to.max(from));
+            match marker_for_side(row, side).filter(|_| with_markers) {
+                Some(marker) => format!("{marker}{slice}"),
+                None => slice,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -188,6 +238,26 @@ fn text_for_side(row: &SelectionRow, side: SelectionSide) -> &str {
         | (SelectionRow::Split { left: text, .. }, SelectionSide::Left) => text,
         (SelectionRow::Split { right, .. }, SelectionSide::Right) => right,
         (SelectionRow::Split { left, .. }, SelectionSide::Stack) => left,
+    }
+}
+
+fn marker_for_side(row: &SelectionRow, side: SelectionSide) -> Option<char> {
+    match (row, side) {
+        (SelectionRow::Stack { marker, .. }, _)
+        | (
+            SelectionRow::Split {
+                left_marker: marker,
+                ..
+            },
+            SelectionSide::Left | SelectionSide::Stack,
+        )
+        | (
+            SelectionRow::Split {
+                right_marker: marker,
+                ..
+            },
+            SelectionSide::Right,
+        ) => *marker,
     }
 }
 
