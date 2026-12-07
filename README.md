@@ -376,7 +376,8 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 | `/` | Focus the file filter; `Tab` returns to review; Escape clears and exits |
 | `t`, `?` | Theme selector and controls help |
 | `Ctrl-A`/`Ctrl-E`, `Ctrl-U`/`Ctrl-K`, `Ctrl-W`, `Alt-B`/`Alt-F` | Readline editing in every text input: start/end of line, kill to start/end, delete previous word, move by word. `Ctrl-U` kills to the start of the line as it does in bash |
-| `V`, `y` | Select lines and copy through OSC 52 |
+| `V`, `y` | Select lines and copy the plain code through OSC 52 |
+| `Y` | Copy the same selection with unified-diff markers (`-` removed, `+` added, space for context) |
 | `Ctrl-t`, `Ctrl-Shift-t` | Send the current line/selection to tmux / choose a new target |
 | `c` | Create an inline human review note; Enter saves, Shift-Enter adds a line, `Ctrl-s` also saves |
 | `e`, `r` | Open in `$EDITOR` / reload now |
@@ -462,7 +463,7 @@ timeout_secs = 180
 
 The first `Ctrl-t` opens a visible tmux pane picker; `j`/`k` chooses a target, Enter sends, and Escape cancels. Ramo remembers the target for later sends, while `Ctrl-Shift-t` always asks again. Inside a draft note, `Ctrl-t` sends the selected range, bounded code context, and comment, then saves the note only after tmux accepts the payload.
 
-The mouse wheel scrolls vertically; Shift-wheel and native horizontal-wheel events scroll code horizontally. Left-click selects sidebar files or collapsed context. The scrollbar and sidebar divider are draggable. Dragged text uses terminal-cell-aware selection, including full-width Unicode characters, and copies through the same OSC 52 path as `V`/`y`.
+The mouse wheel scrolls vertically; Shift-wheel and native horizontal-wheel events scroll code horizontally. Left-click selects sidebar files or collapsed context. The scrollbar and sidebar divider are draggable. Dragged text uses terminal-cell-aware selection, including full-width Unicode characters, and copies through the same OSC 52 path as `V`/`y`; press `Y` afterwards to copy it again with `-`/`+` markers.
 
 ## View configuration
 
