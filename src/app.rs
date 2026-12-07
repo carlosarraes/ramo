@@ -2254,9 +2254,6 @@ impl App {
             .then(|| cache.chat_path(&repository, number, &head))
     }
 
-    /// Attaches on-disk history. Called once the pull request is known, because that is what the
-    /// conversation is keyed on; without a project root persistence stays off rather than risk
-    /// merging unrelated reviews into one thread.
     /// Restores files marked viewed by an earlier run of the same review target, and saves every
     /// later change to them.
     pub fn attach_viewed_store(&mut self, store: crate::review::viewed_store::ViewedStore) {
@@ -2313,6 +2310,9 @@ impl App {
         }
     }
 
+    /// Attaches on-disk history. Called once the pull request is known, because that is what the
+    /// conversation is keyed on; without a project root persistence stays off rather than risk
+    /// merging unrelated reviews into one thread.
     pub fn set_project_root(&mut self, root: PathBuf) {
         self.project_root = Some(root);
     }
