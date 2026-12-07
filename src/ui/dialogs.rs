@@ -55,7 +55,7 @@ pub fn help_text(can_refresh: bool) -> String {
         ("Ctrl-Q", "back to the code from any of them"),
         ("v / T (chapters)", "mark chapter reviewed / hide tests"),
         ("PgUp / PgDn", "scroll the chat transcript"),
-        ("v", "toggle file viewed"),
+        ("v", "toggle file viewed (remembered)"),
         ("Enter", "expand / un-view compact file"),
         ("A", "agent skill setup"),
         ("n / w / m", "numbers / wrap / hunk headers"),

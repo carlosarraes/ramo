@@ -371,8 +371,8 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 | `A` | Open the native agent-skill setup; `y`/Enter copies its prompt |
 | `z` | Expand/collapse unchanged context |
 | `T` | Compact or restore recognized test files |
-| `v` | Mark the current file viewed: collapses it, counts toward reviewed progress, and advances to the next file |
-| `Enter` / click | Expand one compacted file; on a viewed file this also clears its viewed mark |
+| `v` | Mark the current file viewed: collapses it, counts toward reviewed progress, and advances to the next file. Git reviews remember it across runs (see Viewed files) |
+| `Enter` / click | Expand one compacted file; on a viewed file this also clears its viewed mark, including the remembered one |
 | `/` | Focus the file filter; `Tab` returns to review; Escape clears and exits |
 | `t`, `?` | Theme selector and controls help |
 | `Ctrl-A`/`Ctrl-E`, `Ctrl-U`/`Ctrl-K`, `Ctrl-W`, `Alt-B`/`Alt-F` | Readline editing in every text input: start/end of line, kill to start/end, delete previous word, move by word. `Ctrl-U` kills to the start of the line as it does in bash |
@@ -385,6 +385,16 @@ The review UI is a continuous file stream with an explicit highlighted cursor. E
 | `q` | Quit; in `ramo pr`, confirm publication and choose a verdict |
 
 Ordinary line movement follows semantic diff rows rather than treating the viewport as the selection. Page and wheel scrolling move the viewport and place the cursor on the selectable row nearest its center. Hunk and file jumps land on their first diff row; `gg` and `G` clamp to the first and last diff rows.
+
+### Viewed files
+
+Files marked with `v` stay viewed when you quit and reopen the same review, like GitHub's "Viewed" checkbox. The footer counts them as `N/M viewed` next to `Reviewed N%`, dropping the count first on narrow terminals.
+
+A review is identified by the repository, the current branch (`detached` when HEAD is detached), and the diff spec as typed, so `ramo diff origin/development...HEAD`, a plain `ramo diff`, and the same range on another branch each keep their own marks. `ramo pr <n>` is remembered per repository and pull request number. Patch files, stdin, the pager, `ramo map`, and jj or Sapling reviews are not remembered.
+
+A file stays viewed only while its diff is the same: its path, previous path, change kind, and every hunk line's kind and text. Hunk line numbers and blob ids are ignored, so a rebase that only moves the changed lines keeps the mark. When the diff changed, the file opens expanded with `changed since viewed` in its header, also after `r`, watch, or a live reload while Ramo is open. The marker stays until you press `v` on the file again. Pressing `Enter` on a viewed file expands it and forgets the mark.
+
+Marks are stored as one JSON file per review under `$XDG_STATE_HOME/ramo/viewed/` (default `~/.local/state/ramo/viewed/`), named after the repository and target. Set `RAMO_STATE_DIR` to use another directory in place of `$XDG_STATE_HOME/ramo`. Entries for files that left the diff are dropped on the next save, and review files untouched for 90 days are deleted. An unreadable file shows a notice and starts fresh; the next `v` replaces it.
 
 ### Language servers
 
