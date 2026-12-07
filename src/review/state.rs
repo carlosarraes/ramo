@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use unicode_width::UnicodeWidthStr;
 
@@ -34,6 +34,7 @@ use super::selection::{
     SelectionPoint, SelectionRow, project_selection, project_selection_with_markers,
 };
 use super::test_files::TestFileMatcher;
+use super::viewed_store::file_fingerprint;
 
 const DEFAULT_SIDEBAR_WIDTH: u16 = 34;
 const MIN_SIDEBAR_WIDTH: u16 = 20;
@@ -251,6 +252,8 @@ pub struct ReviewFileSnapshot {
     pub stats_truncated: bool,
     pub status: ReviewFileStatus,
     pub compacted: bool,
+    /// Marked viewed earlier, but its diff no longer matches what was viewed.
+    pub changed_since_viewed: bool,
     pub github_thread_count: usize,
 }
 
@@ -319,6 +322,7 @@ pub struct ReviewSnapshot {
     pub reviewed_lines: usize,
     pub total_changed_lines: usize,
     pub reviewed_percent: u8,
+    pub viewed_files: usize,
     pub visible_files: Vec<ReviewFileSnapshot>,
     pub sidebar_entries: Vec<SidebarEntrySnapshot>,
     pub selected_file_id: Option<String>,
@@ -374,6 +378,10 @@ pub struct ReviewController {
     test_files_compacted: bool,
     expanded_test_files: HashSet<String>,
     viewed_files: HashSet<String>,
+    /// Path to the fingerprint each file had when marked viewed. Entries whose fingerprint no
+    /// longer matches stay here so the file keeps its `changed since viewed` marker.
+    viewed_record: BTreeMap<String, String>,
+    changed_since_viewed: HashSet<String>,
     ask_notes: Vec<AskNote>,
     ask_draft: Option<AskDraft>,
     next_ask_id: u64,
@@ -439,6 +447,8 @@ impl ReviewController {
             test_files_compacted: false,
             expanded_test_files: HashSet::new(),
             viewed_files: HashSet::new(),
+            viewed_record: BTreeMap::new(),
+            changed_since_viewed: HashSet::new(),
             ask_notes: Vec::new(),
             ask_draft: None,
             next_ask_id: 1,
@@ -1887,8 +1897,7 @@ impl ReviewController {
         self.contexts.clear();
         self.expanded_test_files
             .retain(|id| self.files.iter().any(|file| file.id == *id));
-        self.viewed_files
-            .retain(|id| self.files.iter().any(|file| file.id == *id));
+        self.apply_viewed_record();
         // A reload can replace the anchored file; drop questions that no longer have a home.
         self.ask_notes
             .retain(|note| self.files.iter().any(|file| file.id == note.target.file_id));
@@ -2115,6 +2124,51 @@ impl ReviewController {
                 && !self.expanded_test_files.contains(&file.id))
     }
 
+    /// Restores marks saved by an earlier run. A file whose diff still matches starts viewed; one
+    /// whose diff changed starts expanded with a `changed since viewed` marker.
+    pub fn restore_viewed(&mut self, record: BTreeMap<String, String>) {
+        self.viewed_record = record;
+        self.apply_viewed_record();
+        self.dirty = true;
+    }
+
+    /// What should be saved: an entry per file in the diff that is viewed or still marked as
+    /// changed since viewed. Files that left the diff are dropped.
+    pub fn viewed_record(&self) -> BTreeMap<String, String> {
+        self.files
+            .iter()
+            .filter_map(|file| {
+                self.viewed_record
+                    .get_key_value(&file.path)
+                    .map(|(path, hash)| (path.clone(), hash.clone()))
+            })
+            .collect()
+    }
+
+    pub fn viewed_paths(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .filter(|file| self.viewed_files.contains(&file.id))
+            .map(|file| file.path.clone())
+            .collect()
+    }
+
+    fn apply_viewed_record(&mut self) {
+        self.viewed_files.clear();
+        self.changed_since_viewed.clear();
+        for file in &self.files {
+            let Some(recorded) = self.viewed_record.get(&file.path) else {
+                continue;
+            };
+            if *recorded == file_fingerprint(file) {
+                self.viewed_files.insert(file.id.clone());
+                self.progress.mark_file_reviewed(&file.id);
+            } else {
+                self.changed_since_viewed.insert(file.id.clone());
+            }
+        }
+    }
+
     fn toggle_file_viewed(&mut self, viewport: Viewport) -> ReviewEffect {
         let Some(file_id) = self
             .selected_compacted_file_id()
@@ -2131,11 +2185,17 @@ impl ReviewController {
             return ReviewEffect::None;
         };
         let viewed = !self.viewed_files.remove(&file_id);
+        self.changed_since_viewed.remove(&file_id);
         if viewed {
             self.viewed_files.insert(file_id.clone());
+            if let Some(file) = self.files.iter().find(|file| file.id == file_id) {
+                self.viewed_record
+                    .insert(file.path.clone(), file_fingerprint(file));
+            }
             // Progress stays monotonic: viewport observation would re-mark it anyway.
             self.progress.mark_file_reviewed(&file_id);
         } else {
+            self.viewed_record.remove(&path);
             self.expanded_test_files.insert(file_id);
         }
         self.dirty = true;
@@ -2161,6 +2221,9 @@ impl ReviewController {
                 .find(|file| file.id == file_id)
                 .map(|file| file.path.clone())
         });
+        if let Some(Some(path)) = &un_viewed {
+            self.viewed_record.remove(path);
+        }
         self.expanded_test_files.insert(file_id);
         self.dirty = true;
         self.rebuild(viewport, true);
@@ -2843,6 +2906,7 @@ impl ReviewController {
                     stats_truncated: file.stats_truncated,
                     status: file_status(file),
                     compacted: self.is_file_compacted(file),
+                    changed_since_viewed: self.changed_since_viewed.contains(&file.id),
                     github_thread_count: self
                         .github_threads
                         .by_file
@@ -2879,6 +2943,7 @@ impl ReviewController {
             reviewed_lines: progress.reviewed,
             total_changed_lines: progress.total,
             reviewed_percent: progress.percent,
+            viewed_files: self.viewed_files.len(),
             visible_files,
             sidebar_entries,
             selected_file_id: self.selected_file_id.clone(),
@@ -3253,6 +3318,7 @@ fn empty_snapshot() -> ReviewSnapshot {
         reviewed_lines: 0,
         total_changed_lines: 0,
         reviewed_percent: 100,
+        viewed_files: 0,
         visible_files: Vec::new(),
         sidebar_entries: Vec::new(),
         selected_file_id: None,

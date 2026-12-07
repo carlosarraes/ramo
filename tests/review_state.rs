@@ -775,6 +775,51 @@ fn viewing_a_file_collapses_marks_progress_and_advances() {
 }
 
 #[test]
+fn reload_expands_a_viewed_file_whose_diff_changed_and_keeps_the_rest_viewed() {
+    let view = viewport(80, 20);
+    let files = || {
+        vec![
+            file("src/a.rs", None, 1),
+            file("src/b.rs", None, 1),
+            file("src/c.rs", None, 1),
+        ]
+    };
+    let mut controller = ReviewController::new(files(), ReviewOptions::default());
+    controller.apply(ReviewAction::ToggleFileViewed, view);
+    controller.apply(ReviewAction::ToggleFileViewed, view);
+    assert_eq!(controller.snapshot(view).viewed_files, 2);
+
+    let mut reloaded = files();
+    reloaded[0].hunks[0].lines[1].content = "rewritten by the agent".into();
+    controller.replace_files(reloaded.clone(), view);
+    let snapshot = controller.snapshot(view).clone();
+    assert!(!snapshot.visible_files[0].compacted);
+    assert!(snapshot.visible_files[0].changed_since_viewed);
+    assert!(snapshot.visible_files[1].compacted);
+    assert!(!snapshot.visible_files[1].changed_since_viewed);
+    assert_eq!(snapshot.viewed_files, 1);
+    // The stale mark is kept, so a restart still shows the file as changed.
+    assert_eq!(
+        controller.viewed_record().keys().collect::<Vec<_>>(),
+        ["src/a.rs", "src/b.rs"]
+    );
+
+    let mut restarted = ReviewController::new(reloaded, ReviewOptions::default());
+    restarted.restore_viewed(controller.viewed_record());
+    let snapshot = restarted.snapshot(view).clone();
+    assert!(snapshot.visible_files[0].changed_since_viewed);
+    assert!(snapshot.visible_files[1].compacted);
+    assert!(restarted.is_file_reviewed("file:src/b.rs->src/b.rs"));
+
+    // Files that leave the diff are pruned from what gets saved.
+    controller.replace_files(vec![file("src/b.rs", None, 1)], view);
+    assert_eq!(
+        controller.viewed_record().keys().collect::<Vec<_>>(),
+        ["src/b.rs"]
+    );
+}
+
+#[test]
 fn test_compaction_is_reversible_and_enter_expands_only_the_selected_file() {
     let view = viewport(80, 12);
     let mut controller = ReviewController::new(

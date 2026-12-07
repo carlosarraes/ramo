@@ -12,7 +12,8 @@ use crate::lsp::position::cursor_symbol_cells;
 use crate::review::geometry::{RowBounds, RowOwner, split_columns, stack_columns};
 use crate::review::row::{CellKind, ReviewCell, ReviewRow};
 use crate::review::{
-    ReviewController, ReviewFileStatus, ReviewSide, SelectionPoint, SidebarEntrySnapshot, Viewport,
+    ReviewController, ReviewFileSnapshot, ReviewFileStatus, ReviewSide, SelectionPoint,
+    SidebarEntrySnapshot, Viewport,
 };
 
 use super::highlight::HighlightCache;
@@ -222,9 +223,6 @@ impl Widget for ReviewFooter<'_> {
             .fg(self.theme.text)
             .bg(self.theme.panel_alt);
         buffer.set_style(area, style);
-        let progress = format!("Reviewed {}%", self.snapshot.reviewed_percent);
-        let progress_width = UnicodeWidthStr::width(progress.as_str()).min(usize::from(area.width));
-        let progress_x = area.right().saturating_sub(progress_width as u16);
         // Reserve the badge before the status truncation math so a long toast cannot eat it.
         let badge = self
             .ask_badge
@@ -233,6 +231,24 @@ impl Widget for ReviewFooter<'_> {
         let badge_width = badge.as_deref().map_or(0, |badge| {
             UnicodeWidthStr::width(badge).min(usize::from(area.width))
         });
+        let reviewed = format!("Reviewed {}%", self.snapshot.reviewed_percent);
+        let viewed = format!(
+            "{}/{} viewed · {reviewed}",
+            self.snapshot.viewed_files, self.snapshot.total_files
+        );
+        // The viewed count is the first thing dropped when it would truncate the status.
+        let status_width = self
+            .status
+            .map_or(0, |status| UnicodeWidthStr::width(status) + 1);
+        let progress = if status_width + badge_width + UnicodeWidthStr::width(viewed.as_str())
+            <= usize::from(area.width)
+        {
+            viewed
+        } else {
+            reviewed
+        };
+        let progress_width = UnicodeWidthStr::width(progress.as_str()).min(usize::from(area.width));
+        let progress_x = area.right().saturating_sub(progress_width as u16);
         let badge_x = progress_x.saturating_sub(badge_width as u16);
         if let Some(status) = self.status {
             let status_width = usize::from(badge_x.saturating_sub(area.x).saturating_sub(1));
@@ -427,7 +443,7 @@ fn render_stream(
         }
         if section.header_height > 0 {
             let file = &view.files[view.visible_indices[section.file_index]];
-            let label = file_header(file, view.snapshot.visible_files[section.file_index].status);
+            let label = file_header(file, &view.snapshot.visible_files[section.file_index]);
             render_absolute_text(
                 area,
                 buffer,
@@ -560,7 +576,7 @@ fn render_row(
             };
             let label = format!(
                 "▸ {}{suffix}",
-                file_header(file, snapshot.visible_files[file_index].status)
+                file_header(file, &snapshot.visible_files[file_index])
             );
             buffer.set_stringn(
                 area.x + 1,
@@ -1268,14 +1284,19 @@ fn render_scrollbar(
     }
 }
 
-fn file_header(file: &DiffFile, status: ReviewFileStatus) -> String {
+fn file_header(file: &DiffFile, snapshot: &ReviewFileSnapshot) -> String {
     let path = file
         .previous_path
         .as_ref()
         .map_or_else(|| file.path.clone(), |old| format!("{old} → {}", file.path));
+    let changed = if snapshot.changed_since_viewed {
+        " · changed since viewed"
+    } else {
+        ""
+    };
     format!(
-        "{path} ({})  +{} -{}",
-        status_label(status),
+        "{path} ({}{changed})  +{} -{}",
+        status_label(snapshot.status),
         file.stats.additions,
         file.stats.deletions
     )
