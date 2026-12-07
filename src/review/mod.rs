@@ -9,6 +9,7 @@ pub(crate) mod row;
 mod selection;
 pub(crate) mod state;
 mod test_files;
+pub mod viewed_store;
 
 pub use context::{
     CollapsedGap, ContextLine, ContextSourceLoader, GapKey, GapPosition, NativeContextSourceLoader,
